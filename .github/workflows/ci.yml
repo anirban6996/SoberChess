@@ -1,0 +1,42 @@
+# Runs on every push to master and every pull request.
+# Linux only: on a private repo, Windows minutes cost 2x and macOS 10x,
+# and the code has no platform-specific parts worth testing on each OS.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to the same branch cancels the run that's still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests (including the match against a random mover)
+        run: cargo test --release --locked -- --include-ignored
+
+      - name: Bench
+        run: cargo run --release --locked -- bench 5
