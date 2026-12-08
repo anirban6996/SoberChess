@@ -12,11 +12,9 @@ impl Color {
         }
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Color::White => "White",
-            Color::Black => "Black",
-        }
+    /// 0 for White, 1 for Black. Used to index per-side arrays.
+    pub fn index(self) -> usize {
+        self as usize
     }
 
     /// Row step a pawn of this color takes when advancing (row 0 is rank 8).
@@ -38,6 +36,13 @@ pub enum PieceType {
     King,
 }
 
+impl PieceType {
+    /// 0..6 in the order declared above. Used to index per-piece tables.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Piece {
     pub kind: PieceType,
@@ -47,6 +52,11 @@ pub struct Piece {
 impl Piece {
     pub const fn new(kind: PieceType, color: Color) -> Piece {
         Piece { kind, color }
+    }
+
+    /// 0..12: White pieces first, then Black. Used for Zobrist keys.
+    pub fn index(self) -> usize {
+        self.color.index() * 6 + self.kind.index()
     }
 
     /// FEN-style symbol: uppercase for White, lowercase for Black.

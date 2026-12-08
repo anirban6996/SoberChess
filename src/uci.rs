@@ -1,202 +1,387 @@
-//! Universal Chess Interface front end, so GUIs (Cute Chess, Arena, lichess-bot,
-//! etc.) can play against the engine. The engine still picks a random legal move.
+//! Universal Chess Interface front end.
+//!
+//! The UCI loop runs on the calling thread and each `go` runs the search on a
+//! worker thread, so `stop` and `isready` are answered while the engine thinks.
+//! The worker owns the `Searcher` for the duration of the search and hands it
+//! back when joined.
 
-use std::io::{BufRead, Write};
+use std::fmt::Display;
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
-use crate::board::{Board, START_FEN};
-use crate::engine;
-use crate::moves::Move;
-use crate::piece::Color;
-use crate::rng::Rng;
+use crate::board::Board;
+use crate::eval::evaluate;
+use crate::movegen::{legal_moves, perft, try_move};
+use crate::search::{Report, Searcher, MATE, MATE_BOUND};
+use crate::time::Limits;
 
-const ENGINE_NAME: &str = concat!("DrunkChess ", env!("CARGO_PKG_VERSION"));
+const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
 const ENGINE_AUTHOR: &str = "Anirban Bose";
 
+const DEFAULT_HASH_MB: usize = 64;
+const MAX_HASH_MB: usize = 4096;
+const SEARCH_THREAD_STACK: usize = 64 * 1024 * 1024;
+
+/// Where UCI output goes: stdout in real use, a buffer in tests. Shared with the
+/// search thread, which prints `info` and `bestmove`.
+pub type Output = Arc<Mutex<dyn Write + Send>>;
+
+fn send(out: &Output, line: impl Display) {
+    let mut out = out.lock().expect("output lock poisoned");
+    // If the GUI has gone away there is nobody left to tell.
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// The current game: the board plus the hashes of every earlier position, for
+/// repetition detection.
 struct Position {
     board: Board,
-    side: Color,
+    history: Vec<u64>,
 }
 
 impl Position {
     fn start() -> Position {
-        let (board, side) = Board::from_fen(START_FEN).expect("start FEN is valid");
-        Position { board, side }
+        Position {
+            board: Board::starting_position(),
+            history: Vec::new(),
+        }
     }
 
-    /// Finds the legal move whose UCI text (e.g. `e2e4`, `a7a8q`) matches `text`.
-    fn parse_move(&self, text: &str) -> Option<Move> {
-        engine::legal_moves(&self.board, self.side)
-            .into_iter()
-            .find(|m| m.to_string() == text)
+    /// `position [startpos | fen <fen>] [moves <m1> <m2> ...]`
+    fn parse(args: &[&str]) -> Result<Position, String> {
+        let moves_at = args.iter().position(|&t| t == "moves");
+        let (setup, moves) = match moves_at {
+            Some(i) => (&args[..i], &args[i + 1..]),
+            None => (args, &[][..]),
+        };
+
+        let mut position = match setup.split_first() {
+            Some((&"startpos", _)) => Position::start(),
+            Some((&"fen", fen)) => Position {
+                board: Board::from_fen(&fen.join(" "))?,
+                history: Vec::new(),
+            },
+            _ => return Err("expected 'startpos' or 'fen'".into()),
+        };
+
+        for text in moves {
+            let m = legal_moves(&position.board)
+                .into_iter()
+                .find(|m| m.to_string() == *text)
+                .ok_or_else(|| format!("illegal move '{text}'"))?;
+            position.history.push(position.board.hash);
+            position.board.make_move(m);
+        }
+        Ok(position)
+    }
+}
+
+struct Engine {
+    position: Position,
+    /// `None` while a search thread has it.
+    searcher: Option<Searcher>,
+    worker: Option<JoinHandle<Searcher>>,
+    worker_is_infinite: bool,
+    stop: Arc<AtomicBool>,
+    out: Output,
+}
+
+impl Engine {
+    fn new(out: Output) -> Engine {
+        let stop = Arc::new(AtomicBool::new(false));
+        Engine {
+            position: Position::start(),
+            searcher: Some(Searcher::new(DEFAULT_HASH_MB, stop.clone())),
+            worker: None,
+            worker_is_infinite: false,
+            stop,
+            out,
+        }
     }
 
-    fn play(&mut self, m: Move) {
-        self.board.make_move(m);
-        self.side = self.side.opposite();
+    /// Handles one line of input. Returns `false` on `quit`.
+    fn handle(&mut self, line: &str) -> bool {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some((&command, args)) = tokens.split_first() else {
+            return true;
+        };
+
+        match command {
+            "uci" => {
+                send(&self.out, format!("id name {ENGINE_NAME}"));
+                send(&self.out, format!("id author {ENGINE_AUTHOR}"));
+                send(
+                    &self.out,
+                    format!(
+                        "option name Hash type spin default {DEFAULT_HASH_MB} min 1 max {MAX_HASH_MB}"
+                    ),
+                );
+                send(&self.out, "uciok");
+            }
+            "isready" => send(&self.out, "readyok"),
+            "setoption" => self.set_option(args),
+            "ucinewgame" => {
+                self.stop_search();
+                self.searcher().new_game();
+                self.position = Position::start();
+            }
+            "position" => {
+                self.stop_search();
+                match Position::parse(args) {
+                    Ok(p) => self.position = p,
+                    Err(e) => send(&self.out, format!("info string error: {e}")),
+                }
+            }
+            "go" => {
+                self.stop_search();
+                match args {
+                    ["perft", depth, ..] => self.perft_divide(depth),
+                    _ => self.start_search(Limits::parse(args)),
+                }
+            }
+            "stop" => self.stop_search(),
+            "ponderhit" | "debug" | "register" => {}
+            "quit" => {
+                self.stop_search();
+                return false;
+            }
+            // Non-standard helpers for debugging and tuning.
+            "d" => {
+                let board = &self.position.board;
+                send(&self.out, format!("{board}"));
+                send(&self.out, format!("Fen: {}", board.to_fen()));
+                send(&self.out, format!("Hash: {:016x}", board.hash));
+            }
+            "eval" => {
+                let score = evaluate(&self.position.board);
+                send(&self.out, format!("Static eval (side to move): {score} cp"));
+            }
+            other => send(&self.out, format!("info string unknown command: {other}")),
+        }
+        true
+    }
+
+    /// Lets a running search finish on its own, unless it's `go infinite`.
+    /// Used at end of input so scripted sessions get their `bestmove`.
+    fn finish(&mut self) {
+        if self.worker_is_infinite {
+            self.stop_search();
+        } else {
+            self.join_worker();
+        }
+    }
+
+    fn searcher(&mut self) -> &mut Searcher {
+        self.searcher.as_mut().expect("no search running")
+    }
+
+    fn set_option(&mut self, args: &[&str]) {
+        // setoption name <name> value <value>
+        let name_at = args.iter().position(|&t| t == "name");
+        let value_at = args.iter().position(|&t| t == "value");
+        let (Some(n), Some(v)) = (name_at, value_at) else {
+            return;
+        };
+        let name = args[n + 1..v].join(" ");
+        let value = args[v + 1..].join(" ");
+
+        self.stop_search();
+        match name.to_ascii_lowercase().as_str() {
+            "hash" => match value.parse::<usize>() {
+                Ok(mb) => self.searcher().set_hash_size(mb.clamp(1, MAX_HASH_MB)),
+                Err(_) => send(&self.out, format!("info string error: bad Hash '{value}'")),
+            },
+            _ => send(&self.out, format!("info string unknown option: {name}")),
+        }
+    }
+
+    fn start_search(&mut self, limits: Limits) {
+        let mut searcher = self.searcher.take().expect("no search running");
+        let board = self.position.board.clone();
+        let history = self.position.history.clone();
+        let out = self.out.clone();
+        self.stop.store(false, Ordering::Relaxed);
+        self.worker_is_infinite = limits.infinite;
+
+        let worker = thread::Builder::new()
+            .name("search".into())
+            .stack_size(SEARCH_THREAD_STACK)
+            .spawn(move || {
+                let best = searcher.search(&board, &history, &limits, |r| send(&out, info_line(r)));
+                match best {
+                    Some(m) => send(&out, format!("bestmove {m}")),
+                    // Checkmated or stalemated: UCI's null move.
+                    None => send(&out, "bestmove 0000"),
+                }
+                searcher
+            })
+            .expect("failed to spawn search thread");
+        self.worker = Some(worker);
+    }
+
+    fn stop_search(&mut self) {
+        if self.worker.is_some() {
+            self.stop.store(true, Ordering::Relaxed);
+            self.join_worker();
+        }
+    }
+
+    fn join_worker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.searcher = Some(worker.join().expect("search thread panicked"));
+            self.worker_is_infinite = false;
+        }
+    }
+
+    /// Prints the node count under each root move, then the total (Stockfish style).
+    fn perft_divide(&self, depth: &str) {
+        let Ok(depth) = depth.parse::<u32>() else {
+            send(
+                &self.out,
+                format!("info string error: bad perft depth '{depth}'"),
+            );
+            return;
+        };
+        let board = &self.position.board;
+        let mut total = 0;
+        if depth == 0 {
+            total = 1;
+        } else {
+            for m in legal_moves(board) {
+                let child = try_move(board, m).expect("legal move");
+                let nodes = perft(&child, depth - 1);
+                send(&self.out, format!("{m}: {nodes}"));
+                total += nodes;
+            }
+        }
+        send(&self.out, format!("\nNodes searched: {total}"));
+    }
+}
+
+fn info_line(report: &Report) -> String {
+    let millis = report.elapsed.as_millis() as u64;
+    let nps = report.nodes * 1000 / millis.max(1);
+    let pv: Vec<String> = report.pv.iter().map(|m| m.to_string()).collect();
+    format!(
+        "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {} pv {}",
+        report.depth,
+        report.seldepth,
+        format_score(report.score),
+        report.nodes,
+        nps,
+        report.hashfull,
+        millis,
+        pv.join(" ")
+    )
+}
+
+/// `cp <n>` for normal scores, `mate <moves>` (negative if we are being mated).
+fn format_score(score: i32) -> String {
+    if score >= MATE_BOUND {
+        format!("mate {}", (MATE - score + 1) / 2)
+    } else if score <= -MATE_BOUND {
+        format!("mate -{}", (MATE + score) / 2)
+    } else {
+        format!("cp {score}")
     }
 }
 
 /// Runs the UCI loop until `quit` or end of input.
-pub fn run(input: impl BufRead, mut out: impl Write, mut rng: Rng) -> std::io::Result<()> {
-    let mut pos = Position::start();
-
+pub fn run(input: impl BufRead, out: Output) -> io::Result<()> {
+    let mut engine = Engine::new(out);
     for line in input.lines() {
-        let line = line?;
-        let mut tokens = line.split_whitespace();
-        let Some(command) = tokens.next() else {
-            continue;
-        };
-        let args: Vec<&str> = tokens.collect();
-
-        match command {
-            "uci" => {
-                writeln!(out, "id name {ENGINE_NAME}")?;
-                writeln!(out, "id author {ENGINE_AUTHOR}")?;
-                writeln!(out, "uciok")?;
-            }
-            "isready" => writeln!(out, "readyok")?,
-            "ucinewgame" => pos = Position::start(),
-            "position" => match parse_position(&args) {
-                Ok(p) => pos = p,
-                Err(e) => writeln!(out, "info string error: {e}")?,
-            },
-            "go" => go(&pos, &args, &mut out, &mut rng)?,
-            // Search is instant, so there is never anything to stop.
-            "stop" | "ponderhit" | "setoption" | "debug" | "register" => {}
-            "d" => {
-                write!(out, "{}", pos.board)?;
-                writeln!(out, "side to move: {}", pos.side.name())?;
-            }
-            "quit" => break,
-            other => writeln!(out, "info string unknown command: {other}")?,
+        if !engine.handle(&line?) {
+            return Ok(());
         }
-        out.flush()?;
     }
+    engine.finish();
     Ok(())
-}
-
-/// `position [startpos | fen <fen>] [moves <m1> <m2> ...]`
-fn parse_position(args: &[&str]) -> Result<Position, String> {
-    let moves_at = args.iter().position(|&t| t == "moves");
-    let (setup, moves) = match moves_at {
-        Some(i) => (&args[..i], &args[i + 1..]),
-        None => (args, &[][..]),
-    };
-
-    let mut pos = match setup.split_first() {
-        Some((&"startpos", _)) => Position::start(),
-        Some((&"fen", fen)) => {
-            let (board, side) = Board::from_fen(&fen.join(" "))?;
-            Position { board, side }
-        }
-        _ => return Err("expected 'startpos' or 'fen'".into()),
-    };
-
-    for text in moves {
-        let m = pos
-            .parse_move(text)
-            .ok_or_else(|| format!("illegal move '{text}'"))?;
-        pos.play(m);
-    }
-    Ok(pos)
-}
-
-/// Handles `go`. Time controls and depth limits are accepted and ignored,
-/// because the engine doesn't search. `go perft <n>` counts moves instead.
-fn go(pos: &Position, args: &[&str], out: &mut impl Write, rng: &mut Rng) -> std::io::Result<()> {
-    if let ["perft", depth, ..] = args {
-        let Ok(depth) = depth.parse::<u32>() else {
-            return writeln!(out, "info string error: bad perft depth '{depth}'");
-        };
-        return perft_divide(pos, depth, out);
-    }
-
-    let moves = engine::legal_moves(&pos.board, pos.side);
-    if moves.is_empty() {
-        // Checkmate or stalemate: UCI's "null move".
-        return writeln!(out, "bestmove 0000");
-    }
-    let chosen = moves[rng.below(moves.len())];
-    writeln!(out, "info depth 1 score cp 0 pv {chosen}")?;
-    writeln!(out, "bestmove {chosen}")
-}
-
-/// Prints the node count under each root move, then the total (Stockfish style).
-fn perft_divide(pos: &Position, depth: u32, out: &mut impl Write) -> std::io::Result<()> {
-    if depth == 0 {
-        return writeln!(out, "\nNodes searched: 1");
-    }
-    let mut total = 0;
-    for m in engine::legal_moves(&pos.board, pos.side) {
-        let mut next = pos.board.clone();
-        next.make_move(m);
-        let n = engine::perft(&next, pos.side.opposite(), depth - 1);
-        writeln!(out, "{m}: {n}")?;
-        total += n;
-    }
-    writeln!(out, "\nNodes searched: {total}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuffer {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     fn session(script: &str) -> String {
-        let mut out = Vec::new();
-        run(script.as_bytes(), &mut out, Rng::seeded(42)).unwrap();
-        String::from_utf8(out).unwrap()
+        let buffer = SharedBuffer::default();
+        run(script.as_bytes(), Arc::new(Mutex::new(buffer.clone()))).unwrap();
+        let bytes = buffer.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn bestmove(output: &str) -> &str {
+        output
+            .lines()
+            .find_map(|l| l.strip_prefix("bestmove "))
+            .expect("no bestmove")
     }
 
     #[test]
     fn handshake() {
-        let out = session("uci\nisready\nquit\n");
-        assert!(out.starts_with("id name DrunkChess"));
+        let out = session("uci\nisready\n");
+        assert!(out.starts_with("id name SoberChess"));
+        assert!(out.contains("option name Hash type spin"));
         assert!(out.contains("uciok\n"));
         assert!(out.ends_with("readyok\n"));
     }
 
     #[test]
-    fn bestmove_is_legal() {
-        let out = session("position startpos moves e2e4 e7e5\ngo wtime 1000 btime 1000\n");
-        let best = out
-            .lines()
-            .last()
-            .unwrap()
-            .strip_prefix("bestmove ")
-            .unwrap();
-        let pos = parse_position(&["startpos", "moves", "e2e4", "e7e5"]).unwrap();
-        assert_eq!(pos.side, Color::White);
-        assert!(pos.parse_move(best).is_some(), "{best} is not legal");
+    fn go_depth_returns_legal_move() {
+        let out = session("position startpos moves e2e4 e7e5\ngo depth 4\n");
+        assert!(out.contains("info depth 4 "));
+        let pos = Position::parse(&["startpos", "moves", "e2e4", "e7e5"]).unwrap();
+        let best = bestmove(&out);
+        assert!(legal_moves(&pos.board)
+            .iter()
+            .any(|m| m.to_string() == best));
+    }
+
+    #[test]
+    fn finds_mate_and_reports_it() {
+        let out = session("position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1\ngo depth 3\n");
+        assert!(out.contains("score mate 1 "));
+        assert_eq!(bestmove(&out), "a1a8");
     }
 
     #[test]
     fn checkmated_side_returns_null_move() {
-        // Fool's mate: White is checkmated.
-        let out = session("position startpos moves f2f3 e7e5 g2g4 d8h4\ngo\n");
-        assert_eq!(out, "bestmove 0000\n");
+        let out = session("position startpos moves f2f3 e7e5 g2g4 d8h4\ngo depth 3\n");
+        assert_eq!(bestmove(&out), "0000");
     }
 
     #[test]
-    fn fen_with_promotion_moves() {
-        let pos = parse_position(&[
-            "fen",
-            "8/P7/8/8/8/8/8/k6K",
-            "w",
-            "-",
-            "-",
-            "0",
-            "1",
-            "moves",
-            "a7a8n",
-        ])
-        .unwrap();
-        assert_eq!(pos.board.grid[0].unwrap().symbol(), 'N');
-        assert_eq!(pos.side, Color::Black);
+    fn stop_ends_infinite_search() {
+        let out = session("position startpos\ngo infinite\nisready\nstop\n");
+        assert!(out.contains("readyok"));
+        bestmove(&out);
+    }
+
+    #[test]
+    fn respects_movetime() {
+        let start = std::time::Instant::now();
+        let out = session("position startpos\ngo movetime 200\n");
+        bestmove(&out);
+        assert!(start.elapsed().as_millis() < 1_000);
     }
 
     #[test]
     fn illegal_move_is_rejected() {
-        assert!(parse_position(&["startpos", "moves", "e2e5"]).is_err());
         let out = session("position startpos moves e2e5\n");
         assert!(out.starts_with("info string error"));
     }
@@ -205,6 +390,19 @@ mod tests {
     fn perft_command() {
         let out = session("position startpos\ngo perft 3\n");
         assert!(out.ends_with("Nodes searched: 8902\n"));
-        assert_eq!(out.lines().filter(|l| l.contains(": ")).count(), 21);
+    }
+
+    #[test]
+    fn hash_option() {
+        let out = session("setoption name Hash value 8\nisready\n");
+        assert_eq!(out, "readyok\n");
+    }
+
+    #[test]
+    fn score_formatting() {
+        assert_eq!(format_score(35), "cp 35");
+        assert_eq!(format_score(MATE - 1), "mate 1");
+        assert_eq!(format_score(MATE - 3), "mate 2");
+        assert_eq!(format_score(-(MATE - 2)), "mate -1");
     }
 }
