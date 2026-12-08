@@ -252,7 +252,10 @@ fn generate_castling_moves(board: &Board, from: usize, color: Color, moves: &mut
     }
 }
 
-pub fn generate_pseudo_legal_moves(board: &Board, color: Color) -> Vec<Move> {
+/// Every move the side to move could make, ignoring whether it leaves its own
+/// king in check. The search filters those out after making the move.
+pub fn generate_pseudo_legal_moves(board: &Board) -> Vec<Move> {
+    let color = board.side;
     let mut moves = Vec::with_capacity(64);
     for (square, piece) in board.grid.iter().enumerate() {
         let Some(piece) = piece.filter(|p| p.color == color) else {
@@ -282,35 +285,49 @@ pub fn generate_pseudo_legal_moves(board: &Board, color: Color) -> Vec<Move> {
     moves
 }
 
-pub fn legal_moves(board: &Board, color: Color) -> Vec<Move> {
-    generate_pseudo_legal_moves(board, color)
+/// Plays `m` on a copy of `board`. Returns `None` if it leaves the mover in check.
+pub fn try_move(board: &Board, m: Move) -> Option<Board> {
+    let mut next = board.clone();
+    next.make_move(m);
+    (!in_check(&next, board.side)).then_some(next)
+}
+
+pub fn legal_moves(board: &Board) -> Vec<Move> {
+    generate_pseudo_legal_moves(board)
         .into_iter()
-        .filter(|&m| {
-            let mut next = board.clone();
-            next.make_move(m);
-            !in_check(&next, color)
-        })
+        .filter(|&m| try_move(board, m).is_some())
         .collect()
 }
 
+/// The piece a move captures, if any (including en passant).
+pub fn captured_piece(board: &Board, m: Move) -> Option<PieceType> {
+    match m.flag {
+        MoveFlag::EnPassant => Some(PieceType::Pawn),
+        _ => board.grid[m.to].map(|p| p.kind),
+    }
+}
+
+/// Captures and promotions: the moves quiescence search considers.
+pub fn is_tactical(board: &Board, m: Move) -> bool {
+    captured_piece(board, m).is_some() || matches!(m.flag, MoveFlag::Promotion(_))
+}
+
 /// Counts leaf nodes of the legal move tree; used to verify move generation.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn perft(board: &Board, color: Color, depth: u32) -> u64 {
+pub fn perft(board: &Board, depth: u32) -> u64 {
     if depth == 0 {
         return 1;
     }
-    let moves = legal_moves(board, color);
-    if depth == 1 {
-        return moves.len() as u64;
+    let mut nodes = 0;
+    for m in generate_pseudo_legal_moves(board) {
+        if let Some(next) = try_move(board, m) {
+            nodes += if depth == 1 {
+                1
+            } else {
+                perft(&next, depth - 1)
+            };
+        }
     }
-    moves
-        .into_iter()
-        .map(|m| {
-            let mut next = board.clone();
-            next.make_move(m);
-            perft(&next, color.opposite(), depth - 1)
-        })
-        .sum()
+    nodes
 }
 
 #[cfg(test)]
@@ -320,10 +337,34 @@ mod tests {
 
     // Reference counts from https://www.chessprogramming.org/Perft_Results
     fn check(fen: &str, expected: &[u64]) {
-        let (board, side) = Board::from_fen(fen).unwrap();
+        let board = Board::from_fen(fen).unwrap();
         for (i, &count) in expected.iter().enumerate() {
             let depth = i as u32 + 1;
-            assert_eq!(perft(&board, side, depth), count, "{fen} depth {depth}");
+            assert_eq!(perft(&board, depth), count, "{fen} depth {depth}");
+        }
+    }
+
+    /// Walks the move tree checking the incremental hash against a full recompute.
+    fn assert_hash_consistent(board: &Board, depth: u32) {
+        assert_eq!(board.hash, board.compute_hash(), "{}", board.to_fen());
+        if depth == 0 {
+            return;
+        }
+        for m in legal_moves(board) {
+            let next = try_move(board, m).unwrap();
+            assert_hash_consistent(&next, depth - 1);
+        }
+    }
+
+    #[test]
+    fn incremental_hash_matches_recompute() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        ] {
+            assert_hash_consistent(&Board::from_fen(fen).unwrap(), 3);
         }
     }
 
@@ -366,7 +407,7 @@ mod tests {
 
     #[test]
     fn promotion_replaces_pawn() {
-        let (mut board, _) = Board::from_fen("8/P7/8/8/8/8/8/k6K w - - 0 1").unwrap();
+        let mut board = Board::from_fen("8/P7/8/8/8/8/8/k6K w - - 0 1").unwrap();
         board.make_move(Move::new(8, 0, MoveFlag::Promotion(PieceType::Knight)));
         assert_eq!(
             board.grid[0],
@@ -376,7 +417,7 @@ mod tests {
 
     #[test]
     fn capturing_a_rook_removes_castling_right() {
-        let (mut board, _) = Board::from_fen("r3k3/8/8/8/8/8/8/R3K2R w KQq - 0 1").unwrap();
+        let mut board = Board::from_fen("r3k3/8/8/8/8/8/8/R3K2R w KQq - 0 1").unwrap();
         board.make_move(Move::new(56, 0, MoveFlag::Capture));
         assert!(!board.castling.black_queenside);
         assert!(!board.castling.white_queenside);

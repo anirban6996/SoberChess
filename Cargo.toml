@@ -1,8 +1,8 @@
 [package]
-name = "drunk-chess"
+name = "sober-chess"
 version = "0.1.0"
 edition = "2021"
-description = "A chess engine that plays uniformly random legal moves"
+description = "A UCI chess engine: alpha-beta search with a hand-tunable evaluation"
 license = "GPL-3.0-or-later"
 
 [dependencies]

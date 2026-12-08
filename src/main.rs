@@ -1,84 +1,37 @@
+mod bench;
 mod board;
-mod engine;
+mod eval;
+mod movegen;
 mod moves;
 mod piece;
-mod rng;
+mod search;
+mod time;
+mod tt;
 mod uci;
+mod zobrist;
 
-use std::io::{self, BufRead, Cursor, Read, Write};
-
-use board::Board;
-use piece::Color;
-use rng::Rng;
+use std::io;
+use std::sync::{Arc, Mutex};
 
 fn main() -> io::Result<()> {
-    let rng = Rng::from_time();
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-
-    match std::env::args().nth(1).as_deref() {
-        Some("uci") => return uci::run(input, io::stdout().lock(), rng),
-        Some("demo") => return demo(&mut input, rng),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None | Some("uci") => uci::run(io::stdin().lock(), Arc::new(Mutex::new(io::stdout()))),
+        Some("bench") => {
+            let depth = match args.get(1).map(|d| d.parse::<i32>()) {
+                None => bench::DEFAULT_DEPTH,
+                Some(Ok(d)) if d > 0 => d,
+                Some(_) => {
+                    eprintln!("usage: sober-chess bench [depth]");
+                    std::process::exit(2);
+                }
+            };
+            bench::run(depth);
+            Ok(())
+        }
         Some(other) => {
-            eprintln!("unknown mode '{other}' (expected 'uci' or 'demo')");
+            eprintln!("unknown command '{other}' (expected nothing, 'uci' or 'bench [depth]')");
             std::process::exit(2);
-        }
-        None => {}
-    }
-
-    // No mode given: GUIs always open with "uci", so let the first line decide.
-    println!("DrunkChess: press ENTER for a demo match, or send 'uci'.");
-    let mut first = String::new();
-    if input.read_line(&mut first)? == 0 {
-        return Ok(());
-    }
-    if first.trim() == "uci" {
-        // Replay the "uci" line we consumed, then continue with the rest of stdin.
-        let rest = Cursor::new(first).chain(input);
-        uci::run(rest, io::stdout().lock(), rng)
-    } else {
-        demo(&mut input, rng)
-    }
-}
-
-/// The original automated match: random moves for both sides, one per ENTER.
-fn demo(input: &mut impl BufRead, mut rng: Rng) -> io::Result<()> {
-    let mut board = Board::starting_position();
-    let mut turn = Color::White;
-    let mut move_count = 1;
-    let mut line = String::new();
-
-    println!("Starting an automated example match...");
-
-    loop {
-        println!("--- Move {move_count} ({}) ---", turn.name());
-        print!("{board}");
-
-        let moves = engine::legal_moves(&board, turn);
-        if moves.is_empty() {
-            if engine::in_check(&board, turn) {
-                println!("CHECKMATE! {} wins!", turn.opposite().name());
-            } else {
-                println!("STALEMATE! It's a draw.");
-            }
-            return Ok(());
-        }
-
-        let chosen = moves[rng.below(moves.len())];
-        println!("{} plays {chosen}\n", turn.name());
-        board.make_move(chosen);
-
-        turn = turn.opposite();
-        if turn == Color::White {
-            move_count += 1;
-        }
-
-        print!("Press ENTER to play the next move...");
-        io::stdout().flush()?;
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            println!();
-            return Ok(()); // stdin closed
         }
     }
 }
