@@ -5,6 +5,20 @@ same move generator, but instead of playing random moves it thinks. It's a
 classic alpha-beta engine with a hand-tunable evaluation, written in Rust with no
 dependencies, and it speaks [UCI](https://www.chessprogramming.org/UCI).
 
+## Download
+
+Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS
+(universal: Apple Silicon and Intel) are attached to each
+[release](https://github.com/anirban6996/SoberChess/releases), with SHA-256
+checksums.
+
+The macOS binary isn't signed, so Gatekeeper blocks it the first time. Clear
+the quarantine flag once:
+
+```sh
+xattr -d com.apple.quarantine sober-chess
+```
+
 ## Build and run
 
 ```sh
@@ -96,6 +110,27 @@ The suite covers:
   detection;
 - time-budget bounds;
 - UCI sessions (including `stop` during `go infinite`).
+
+## CI and releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on every push to `master` and every
+  pull request: `cargo fmt --check`, clippy with warnings as errors, all tests
+  (including the match against a random mover), and a short bench. It runs on
+  Linux only to save Actions minutes.
+- **Releases** (`.github/workflows/release.yml`) run when a `v*` tag is pushed.
+  They test, build the three binaries, and publish a GitHub release with
+  generated notes. To cut one:
+
+  ```sh
+  # bump version in Cargo.toml (e.g. 0.2.0), then:
+  cargo build                  # updates Cargo.lock
+  git commit -am "Release v0.2.0"
+  git tag v0.2.0
+  git push origin master v0.2.0
+  ```
+
+  The workflow refuses to publish if the tag doesn't match the `Cargo.toml`
+  version.
 
 ## Ideas for next steps
 
