@@ -1,0 +1,175 @@
+# Tools and workflow
+
+Everything you run while working on SoberChess, and the order to run it in.
+
+## The loop for any change
+
+```sh
+git switch -c my-change              # experiment on a branch
+# …edit…
+cargo fmt                            # format (CI rejects unformatted code)
+cargo clippy --all-targets           # lints (CI treats warnings as errors)
+cargo test --release                 # all unit tests
+cargo run --release -- bench 5       # read the node count
+```
+
+Then decide what kind of change it was:
+
+| Change | bench 5 node count | Then |
+| --- | --- | --- |
+| Refactor, rename, speed-up, docs | must stay **1,230,287** | commit |
+| Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
+| Move generation | will usually stay the same | the perft tests must pass |
+
+The node count is deterministic: same code, same count, on any machine. If
+a refactor changes it, the refactor changed behaviour.
+
+## Build and run
+
+```sh
+cargo build --release                # optimised: target/release/sober-chess
+cargo build                          # debug: target/debug/sober-chess (slow, for debuggers)
+./target/release/sober-chess         # UCI mode: type commands, see below
+./target/release/sober-chess bench 6 # benchmark at another depth
+```
+
+Talking UCI by hand is the quickest way to poke the engine:
+
+```
+uci
+position startpos moves e2e4 e7e5
+d                       # print the board, FEN and hash
+eval                    # static evaluation
+go depth 8              # search; prints info lines, then bestmove
+go perft 4              # move-generator check, split by first move
+quit
+```
+
+You can also pipe a script in: `printf 'position startpos\ngo depth 6\n' | ./target/release/sober-chess`.
+
+## Tests
+
+```sh
+cargo test --release                       # everything (~1 s)
+cargo test --release perft                 # tests whose name contains "perft"
+cargo test --release -- --nocapture        # show println! output
+cargo test --release -- --ignored          # the slow match against a random mover
+```
+
+Tests live at the bottom of each file in `mod tests`. When you fix a bug,
+add the position that showed it as a test first, so the bug can't come back.
+
+## Debugging
+
+**Zed.** Press F4 and pick a configuration from `.zed/debug.json`. Each one
+builds first, and two of them feed `.zed/*.in` files to stdin.
+
+**gdb in a terminal** (`rust-gdb` adds Rust pretty-printers):
+
+```
+cargo build
+rust-gdb target/debug/sober-chess
+(gdb) break sober_chess::search::Searcher::negamax_node
+(gdb) run < .zed/search.in
+(gdb) bt                    # call stack
+(gdb) info locals
+(gdb) p *board              # follow a reference
+(gdb) info threads
+(gdb) thread 1              # switch to the UCI thread
+(gdb) finish                # run to the end of this function
+(gdb) condition 1 ply == 6  # make breakpoint 1 conditional
+```
+
+Use the debug build: in release builds, variables are optimised away and
+lines run out of order.
+
+## codetrace: replay a recorded run
+
+[codetrace](../../codetrace) (in `~/Dev/codetrace`) runs the debug build
+under gdb, records every line, the call stack and the locals, and replays
+them in a browser. The scenarios are in `codetrace.toml`.
+
+```sh
+~/Dev/codetrace/codetrace record            # all scenarios (search takes ~1 min)
+~/Dev/codetrace/codetrace record make_move  # just one
+~/Dev/codetrace/codetrace view              # http://127.0.0.1:8642
+```
+
+Record again after changing `src/`: the traces come from whatever the code
+does now.
+
+## The lab: watch the engine think
+
+```sh
+lab/build.sh serve      # http://localhost:8000
+```
+
+The engine compiled to WebAssembly, with three views:
+- the evaluation, term by term;
+- the search tree, node by node;
+- perft, split by move.
+
+It's built from your `src/`, so rebuild it after changes. See
+[lab/README.md](../lab/README.md).
+
+## Measuring strength
+
+**Against Stockfish (absolute rating, kept as history).** `scripts/elo.sh`
+plays SoberChess against Stockfish limited to a few Elo levels, fits one
+rating with an error bar, and records the run in the repo:
+
+```sh
+NOTE="null-move pruning" scripts/elo.sh          # 300 games at 10+0.1, about 35 minutes on 4 cores
+LEVELS="2000 2200 2400" ROUNDS=100 scripts/elo.sh
+RUN=<run-id> scripts/elo.sh                       # add games to an existing run
+scripts/elo.sh --report [run-id]                  # re-fit a run (default: the latest)
+scripts/elo.sh --history                          # rebuild docs/ELO.md
+```
+
+Each run's games, logs and settings go in `.elo/runs/<date>-<time>-<commit>/`,
+which isn't committed. A finished run's summary is copied to
+`docs/elo/<run-id>.json`, and **[docs/ELO.md](ELO.md)** is rebuilt from all of
+them: a table and a chart of rating by commit, plus per-opponent results.
+Commit those two to keep the result.
+
+A run started with uncommitted changes under `src/` is marked *uncommitted
+changes*, because its commit doesn't describe the code that played. Commit
+first if you want the history to be exact.
+
+Choose `LEVELS` around the last rating, so SoberChess scores 25–75% at each.
+
+**Against your previous version (did my change help?).** Much more sensitive
+than measuring against Stockfish:
+
+```sh
+git stash && cargo build --release && cp target/release/sober-chess /tmp/sober-base && git stash pop
+cargo build --release
+fastchess -engine name=new cmd=target/release/sober-chess -engine name=base cmd=/tmp/sober-base \
+  -each tc=8+0.08 option.Hash=64 \
+  -openings file=.elo/8moves_v3.pgn format=pgn order=random \
+  -rounds 2000 -repeat -concurrency 4 \
+  -sprt elo0=0 elo1=5 alpha=0.05 beta=0.05 model=normalized
+```
+
+SPRT (sequential probability ratio test) stops once the result is clear:
+
+- **H1 accepted:** the change gains Elo.
+- **H0 accepted:** it doesn't.
+
+A small change can take thousands of games. `.elo/8moves_v3.pgn` appears
+after the first `scripts/elo.sh` run.
+
+## CI and releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on every push to master and every
+  pull request:
+  - formatting, Clippy, the tests (including the random-mover match) and
+    `bench 5`;
+  - and in a second job, the lab's formatting, Clippy and WebAssembly build.
+- **Releases** (`.github/workflows/release.yml`) run when a version tag is
+  pushed:
+  1. Bump `version` in `Cargo.toml` and commit.
+  2. `git tag v0.2.0 && git push origin v0.2.0`
+
+  The workflow builds Linux, Windows and macOS binaries and publishes them
+  with checksums. The tag must match the `Cargo.toml` version.
