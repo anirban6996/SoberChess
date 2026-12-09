@@ -19,7 +19,7 @@ Then decide what kind of change it was:
 | --- | --- | --- |
 | Refactor, rename, speed-up, docs | must stay **1,281,958** | commit |
 | Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
-| Move generation | will usually stay the same | the perft tests must pass |
+| Move generation | will usually stay the same | the perft tests and `scripts/perft_vs_stockfish.py` must pass |
 
 The node count is deterministic: same code, same count, on any machine. If
 a refactor changes it, the refactor changed behaviour.
@@ -58,6 +58,22 @@ cargo test --release -- --ignored          # the slow match against a random mov
 
 Tests live at the bottom of each file in `mod tests`. When you fix a bug,
 add the position that showed it as a test first, so the bug can't come back.
+
+**Checking the rules against Stockfish.** `scripts/perft_vs_stockfish.py`
+runs `go perft` in both engines on 25 positions chosen for rule edge cases
+(en passant that would expose the king, castling through check, promotions,
+stalemate...) and on random positions, and compares the counts move by move.
+On a mismatch it walks down the tree and prints the exact position and the
+move one engine allows and the other doesn't.
+
+```sh
+scripts/perft_vs_stockfish.py                      # 25 tricky + 300 random positions, a few seconds
+scripts/perft_vs_stockfish.py --random 5000        # more random positions
+scripts/perft_vs_stockfish.py --depth 4 --seed 9   # deeper, different positions
+```
+
+Run it after any change to `board.rs` or `movegen.rs`. It needs Stockfish
+(`SF=/path/to/stockfish` if it isn't on PATH).
 
 ## Debugging
 
