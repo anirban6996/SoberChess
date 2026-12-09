@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::bitboard::{bit, first_square, Bitboard};
 use crate::moves::{Move, MoveFlag};
 use crate::piece::{Color, Piece, PieceType};
 use crate::zobrist::KEYS;
@@ -70,9 +71,22 @@ impl CastlingRights {
     }
 }
 
+/// The position. Pieces are stored twice, in two shapes that answer different
+/// questions fast:
+///
+/// - `grid` answers "what is on this square?" with one array lookup.
+/// - `pieces` and `colors` answer "where are all the white knights?" or "which
+///   squares are occupied?" with one integer (see `bitboard.rs`).
+///
+/// Only `put_piece` and `remove_piece` change them, so the two can't disagree.
+/// The test `bitboards_match_grid` checks that after every move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Board {
     pub grid: [Option<Piece>; 64],
+    /// `pieces[color][kind]`: the squares holding that piece.
+    pub pieces: [[Bitboard; 6]; 2],
+    /// `colors[color]`: the squares holding any piece of that color.
+    pub colors: [Bitboard; 2],
     pub side: Color,
     pub castling: CastlingRights,
     pub en_passant: Option<usize>,
@@ -81,8 +95,6 @@ pub struct Board {
     pub fullmove_number: u32,
     /// Zobrist hash, kept up to date by `make_move`.
     pub hash: u64,
-    /// Cached king squares, indexed by `Color::index()`.
-    king_squares: [Option<usize>; 2],
 }
 
 impl Board {
@@ -99,7 +111,7 @@ impl Board {
         let halfmove = fields.next().unwrap_or("0");
         let fullmove = fields.next().unwrap_or("1");
 
-        let mut grid = [None; 64];
+        let mut grid: [Option<Piece>; 64] = [None; 64];
         let rows: Vec<&str> = placement.split('/').collect();
         if rows.len() != 8 {
             return Err(format!("expected 8 ranks, got {}", rows.len()));
@@ -147,21 +159,23 @@ impl Board {
         };
 
         let mut board = Board {
-            grid,
+            grid: [None; 64],
+            pieces: [[0; 6]; 2],
+            colors: [0; 2],
             side,
             castling: rights,
             en_passant,
             halfmove_clock: halfmove.parse().map_err(|_| "bad halfmove clock")?,
             fullmove_number: fullmove.parse().map_err(|_| "bad fullmove number")?,
             hash: 0,
-            king_squares: [None; 2],
         };
-        for color in [Color::White, Color::Black] {
-            board.king_squares[color.index()] = board
-                .grid
-                .iter()
-                .position(|&p| p == Some(Piece::new(PieceType::King, color)));
+        for (square, piece) in grid.iter().enumerate() {
+            if let Some(p) = *piece {
+                board.put_piece(p, square);
+            }
         }
+        // put_piece also XORed the pieces into the hash; start again from the
+        // full recompute so all the other fields are in it too.
         board.hash = board.compute_hash();
         Ok(board)
     }
@@ -239,15 +253,14 @@ impl Board {
     pub fn make_move(&mut self, m: Move) {
         let actor = self.grid[m.from].expect("make_move: no piece on from-square");
         let captured = self.grid[m.to];
-        let piece_key = |p: Piece, square: usize| KEYS.pieces[p.index()][square];
 
         // XOR out the state that is about to change.
         self.hash ^= KEYS.castling[self.castling.bits()];
         if let Some(ep) = self.en_passant {
             self.hash ^= KEYS.en_passant_file[ep % 8];
         }
-        if let Some(victim) = captured {
-            self.hash ^= piece_key(victim, m.to);
+        if captured.is_some() {
+            self.remove_piece(m.to);
         }
 
         match m.flag {
@@ -256,8 +269,7 @@ impl Board {
                     Color::White => m.to + 8,
                     Color::Black => m.to - 8,
                 };
-                let victim = self.grid[victim_square].take().expect("en passant victim");
-                self.hash ^= piece_key(victim, victim_square);
+                self.remove_piece(victim_square).expect("en passant victim");
             }
             MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 3, m.from + 1),
             MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 4, m.from - 1),
@@ -268,13 +280,8 @@ impl Board {
             MoveFlag::Promotion(kind) => Piece::new(kind, actor.color),
             _ => actor,
         };
-        self.grid[m.from] = None;
-        self.grid[m.to] = Some(placed);
-        self.hash ^= piece_key(actor, m.from) ^ piece_key(placed, m.to);
-
-        if actor.kind == PieceType::King {
-            self.king_squares[actor.color.index()] = Some(m.to);
-        }
+        self.remove_piece(m.from);
+        self.put_piece(placed, m.to);
 
         self.castling.update_for_square(m.from);
         self.castling.update_for_square(m.to);
@@ -303,27 +310,52 @@ impl Board {
     }
 
     fn move_castling_rook(&mut self, from: usize, to: usize) {
-        let rook = self.grid[from].take().expect("castling rook");
-        self.grid[to] = Some(rook);
-        self.hash ^= KEYS.pieces[rook.index()][from] ^ KEYS.pieces[rook.index()][to];
+        let rook = self.remove_piece(from).expect("castling rook");
+        self.put_piece(rook, to);
+    }
+
+    /// Puts `piece` on an empty `square`, updating the grid, the bitboards
+    /// and the hash together.
+    fn put_piece(&mut self, piece: Piece, square: usize) {
+        debug_assert!(self.grid[square].is_none(), "put_piece: square taken");
+        self.grid[square] = Some(piece);
+        self.pieces[piece.color.index()][piece.kind.index()] |= bit(square);
+        self.colors[piece.color.index()] |= bit(square);
+        self.hash ^= KEYS.pieces[piece.index()][square];
+    }
+
+    /// Empties `square`, returning what was there.
+    fn remove_piece(&mut self, square: usize) -> Option<Piece> {
+        let piece = self.grid[square].take()?;
+        // XOR flips the bit: it was 1 (the piece was there), now it's 0.
+        self.pieces[piece.color.index()][piece.kind.index()] ^= bit(square);
+        self.colors[piece.color.index()] ^= bit(square);
+        self.hash ^= KEYS.pieces[piece.index()][square];
+        Some(piece)
+    }
+
+    /// The squares holding `kind` pieces of `color`.
+    pub fn pieces_of(&self, kind: PieceType, color: Color) -> Bitboard {
+        self.pieces[color.index()][kind.index()]
+    }
+
+    /// Every occupied square.
+    pub fn occupied(&self) -> Bitboard {
+        self.colors[0] | self.colors[1]
     }
 
     pub fn king_square(&self, color: Color) -> Option<usize> {
-        self.king_squares[color.index()]
+        first_square(self.pieces_of(PieceType::King, color))
     }
 
     /// True when neither side can possibly checkmate: bare kings, or a king and a
     /// single minor piece against a bare king.
     pub fn is_insufficient_material(&self) -> bool {
-        let mut minors = 0;
-        for piece in self.grid.iter().flatten() {
-            match piece.kind {
-                PieceType::King => {}
-                PieceType::Knight | PieceType::Bishop => minors += 1,
-                PieceType::Pawn | PieceType::Rook | PieceType::Queen => return false,
-            }
-        }
-        minors <= 1
+        let count = |kind| {
+            (self.pieces_of(kind, Color::White) | self.pieces_of(kind, Color::Black)).count_ones()
+        };
+        count(PieceType::Pawn) + count(PieceType::Rook) + count(PieceType::Queen) == 0
+            && count(PieceType::Knight) + count(PieceType::Bishop) <= 1
     }
 }
 

@@ -17,7 +17,7 @@ Then decide what kind of change it was:
 
 | Change | bench 5 node count | Then |
 | --- | --- | --- |
-| Refactor, rename, speed-up, docs | must stay **1,230,287** | commit |
+| Refactor, rename, speed-up, docs | must stay **1,281,958** | commit |
 | Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
 | Move generation | will usually stay the same | the perft tests must pass |
 
@@ -158,6 +158,27 @@ SPRT (sequential probability ratio test) stops once the result is clear:
 
 A small change can take thousands of games. `.elo/8moves_v3.pgn` appears
 after the first `scripts/elo.sh` run.
+
+### Calibrating skill levels
+
+`Skill Level` needs a rating attached to each level, so that `UCI_Elo 1500`
+really plays like a 1500. `scripts/calibrate_strength.sh` measures them:
+
+```sh
+scripts/calibrate_strength.sh                     # 600 games, about an hour on 4 cores
+scripts/calibrate_strength.sh --fit               # re-fit from games already played
+PAIRS="L10:SF1600 L15:SF1900" ROUNDS=50 scripts/calibrate_strength.sh   # more games for some levels
+```
+
+Stockfish can't be set below 1320, but level 1 is weaker than that. So levels
+also play each other (L1 vs L5, L5 vs L10), and `scripts/strength_fit.py` fits
+every player's rating at once, with each Stockfish pinned to its `UCI_Elo`.
+Level 1 gets its rating through the chain L1 → L5 → Stockfish 1320. The fit
+prints an `ELO_BY_LEVEL` table to paste into `src/strength.rs`. Games are kept
+in `.elo/strength/`.
+
+Recalibrate after any change that makes the engine stronger or weaker,
+because the levels are built on top of the full-strength search.
 
 ## CI and releases
 

@@ -15,6 +15,7 @@ use crate::board::Board;
 use crate::eval::evaluate;
 use crate::movegen::{legal_moves, perft, try_move};
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
+use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
 use crate::time::Limits;
 
 const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
@@ -87,6 +88,11 @@ struct Engine {
     worker_is_infinite: bool,
     stop: Arc<AtomicBool>,
     out: Output,
+    /// The three strength options. UCI_Elo only counts while UCI_LimitStrength
+    /// is on; otherwise Skill Level decides.
+    skill_level: u32,
+    limit_strength: bool,
+    elo: u32,
 }
 
 impl Engine {
@@ -99,7 +105,19 @@ impl Engine {
             worker_is_infinite: false,
             stop,
             out,
+            skill_level: MAX_LEVEL,
+            limit_strength: false,
+            elo: MAX_ELO,
         }
+    }
+
+    fn apply_strength(&mut self) {
+        let strength = if self.limit_strength {
+            Strength::from_elo(self.elo)
+        } else {
+            Strength::from_level(self.skill_level)
+        };
+        self.searcher().set_strength(strength);
     }
 
     /// Handles one line of input. Returns `false` on `quit`.
@@ -117,6 +135,22 @@ impl Engine {
                     &self.out,
                     format!(
                         "option name Hash type spin default {DEFAULT_HASH_MB} min 1 max {MAX_HASH_MB}"
+                    ),
+                );
+                send(
+                    &self.out,
+                    format!(
+                        "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
+                    ),
+                );
+                send(
+                    &self.out,
+                    "option name UCI_LimitStrength type check default false",
+                );
+                send(
+                    &self.out,
+                    format!(
+                        "option name UCI_Elo type spin default {MAX_ELO} min {MIN_ELO} max {MAX_ELO}"
                     ),
                 );
                 send(&self.out, "uciok");
@@ -193,6 +227,30 @@ impl Engine {
             "hash" => match value.parse::<usize>() {
                 Ok(mb) => self.searcher().set_hash_size(mb.clamp(1, MAX_HASH_MB)),
                 Err(_) => send(&self.out, format!("info string error: bad Hash '{value}'")),
+            },
+            "skill level" => match value.parse::<u32>() {
+                Ok(level) => {
+                    self.skill_level = level;
+                    self.apply_strength();
+                }
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad Skill Level '{value}'"),
+                ),
+            },
+            "uci_limitstrength" => {
+                self.limit_strength = value.eq_ignore_ascii_case("true");
+                self.apply_strength();
+            }
+            "uci_elo" => match value.parse::<u32>() {
+                Ok(elo) => {
+                    self.elo = elo;
+                    self.apply_strength();
+                }
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad UCI_Elo '{value}'"),
+                ),
             },
             _ => send(&self.out, format!("info string unknown option: {name}")),
         }
@@ -395,6 +453,33 @@ mod tests {
     #[test]
     fn hash_option() {
         let out = session("setoption name Hash value 8\nisready\n");
+        assert_eq!(out, "readyok\n");
+    }
+
+    #[test]
+    fn strength_options() {
+        let out = session("uci\n");
+        assert!(out.contains("option name Skill Level type spin default 20 min 1 max 20"));
+        assert!(out.contains("option name UCI_LimitStrength type check default false"));
+        assert!(out.contains("option name UCI_Elo type spin"));
+
+        // The weakest level still finishes depth 1 and plays a legal move,
+        // and stops long before an unlimited depth-8 search would.
+        let out = session("setoption name Skill Level value 1\nposition startpos\ngo depth 8\n");
+        assert!(out.contains("info depth 1 "), "{out}");
+        assert!(!out.contains("info depth 8 "), "{out}");
+        let best = out
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("bestmove ")
+            .unwrap();
+        let board = Board::starting_position();
+        assert!(legal_moves(&board).iter().any(|m| m.to_string() == best));
+
+        let out = session(
+            "setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value 1200\nisready\n",
+        );
         assert_eq!(out, "readyok\n");
     }
 

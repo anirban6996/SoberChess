@@ -47,10 +47,10 @@ About 2,800 lines in 12 files. Two threads, one stream of text in and one out.
 How to read a codebase like this:
 
 - **Start at the edges.** Find where input enters (`uci.rs` `run`, line
-  293) and where output leaves (`send`, line 31). Everything else sits in
+  351) and where output leaves (`send`, line 32). Everything else sits in
   between.
-- **Find the data types first.** `Board` (`board.rs:74`), `Move`
-  (`moves.rs:25`) and `Searcher` (`search.rs:85`). Functions are just things
+- **Find the data types first.** `Board` (`board.rs:84`), `Move`
+  (`moves.rs:25`) and `Searcher` (`search.rs:86`). Functions are just things
   done to them.
 - **Follow one request all the way through.** Pick a single line of input
   and trace it to the output. That's what the `startup` scenario in codetrace
@@ -118,7 +118,7 @@ rust-gdb target/debug/sober-chess
 (gdb) finish             # run until this call returns, show the value
 ```
 
-A useful first breakpoint is `src/uci.rs:211`, where the search thread is
+A useful first breakpoint is `src/uci.rs:269`, where the search thread is
 created. Then run `info threads` before and after you step over it.
 
 ### Tests: ask a precise question
@@ -133,24 +133,24 @@ Sizes below were measured on this code with `std::mem::size_of`, on x86-64.
 
 | Idea | In C you'd write | Here | Where |
 | --- | --- | --- | --- |
-| struct | `struct board {…}` | `pub struct Board {…}`: 200 bytes, by value | `board.rs:74` |
+| struct | `struct board {…}` | `pub struct Board {…}`: 280 bytes, by value | `board.rs:84` |
 | enum = tagged union | `struct { int tag; union {…}; }` | `enum MoveFlag { Quiet, Capture, …, Promotion(PieceType) }`: 1 byte | `moves.rs:7` |
-| nullable value | sentinel such as `-1` or `NULL` | `Option<Piece>`: 2 bytes, **the same as `Piece`**. Rust stores `None` in an unused bit pattern | `board.rs:75` |
+| nullable value | sentinel such as `-1` or `NULL` | `Option<Piece>`: 2 bytes, **the same as `Piece`**. Rust stores `None` in an unused bit pattern | `board.rs:85` |
 | nullable pointer | `T *p = NULL` | `Option<&T>`: 8 bytes, compiled to a plain pointer | |
 | error return | `return -1;` and `errno` | `Result<Board, String>`; `?` returns early on `Err` | `uci.rs:64` |
 | pointer you may only read | `const T *` | `&T`: many at once allowed | `try_move(board: &Board, …)` |
 | pointer you may write | `T *` | `&mut T`: only one at a time, checked at compile time | `make_move(&mut self, …)` |
-| copy a struct | `*b = *a` / `memcpy` | `.clone()` (explicit) or `Copy` types (implicit) | `movegen.rs:290` |
-| malloc / free | `malloc(sizeof *p)` … `free(p)` | `Box::new(…)`: freed automatically when the owner goes out of scope | `search.rs:111` |
+| copy a struct | `*b = *a` / `memcpy` | `.clone()` (explicit) or `Copy` types (implicit) | `movegen.rs:220` |
+| malloc / free | `malloc(sizeof *p)` … `free(p)` | `Box::new(…)`: freed automatically when the owner goes out of scope | `search.rs:116` |
 | growable array | `{ptr, len, cap}` + `realloc` | `Vec<T>`: exactly those 24 bytes, with the data on the heap | `tt.rs:26` |
 | string | `char *` | `String` (24 bytes, owned) / `&str` (16 bytes: pointer + length) | |
 | global table | `static const uint64_t keys[…]` | `pub const KEYS`: **a copy at every use** (see exercise A). `static` = one copy | `zobrist.rs:22` |
-| function pointer + context | `void (*cb)(void *ctx, …)` | `impl FnMut(&Report)`: a closure, compiled into a separate copy for each caller | `search.rs:142` |
+| function pointer + context | `void (*cb)(void *ctx, …)` | `impl FnMut(&Report)`: a closure, compiled into a separate copy for each caller | `search.rs:160` |
 | interface / vtable | struct of function pointers | trait: `impl fmt::Display for Move` gives `println!("{m}")` | `moves.rs:38` |
-| `#ifdef` | `#ifdef DEBUG` | `#[cfg(test)]`, `#[cfg(sober_lab)]` | `search.rs:60` |
-| macro | `#define` | `macro_rules!`: works on syntax, not text | `search.rs:60` |
-| thread | `pthread_create` + `pthread_join` | `thread::Builder::new().stack_size(64 MB).spawn(…)` then `.join()` | `uci.rs:211`, `:232` |
-| atomic flag | `atomic_bool stop` | `Arc<AtomicBool>`: `Arc` is a reference count, so both threads own it | `uci.rs:88`, `search.rs:423` |
+| `#ifdef` | `#ifdef DEBUG` | `#[cfg(test)]`, `#[cfg(sober_lab)]` | `search.rs:61` |
+| macro | `#define` | `macro_rules!`: works on syntax, not text | `search.rs:61` |
+| thread | `pthread_create` + `pthread_join` | `thread::Builder::new().stack_size(64 MB).spawn(…)` then `.join()` | `uci.rs:269`, `:292` |
+| atomic flag | `atomic_bool stop` | `Arc<AtomicBool>`: `Arc` is a reference count, so both threads own it | `uci.rs:89`, `search.rs:450` |
 | mutex | `pthread_mutex_t` + the data beside it | `Arc<Mutex<dyn Write + Send>>`: the lock *contains* the data, so you can't touch it unlocked | `uci.rs:29` |
 
 **Ownership.** Every value has exactly one owner. When the owner goes out of
@@ -173,11 +173,13 @@ Each one changes something small and lets you **measure** the effect. Work on
 a branch (`git switch -c exercise-a`), and run `cargo test --release` after
 each change.
 
-**A. `const` versus `static`.** In codetrace, `make_move`'s closure has a
-6,400-byte stack frame. That's the whole `KEYS` table (6,344 bytes), copied
-onto the stack because `KEYS` is a `const`.
+**A. `const` versus `static`.** In codetrace, `put_piece` and `remove_piece`
+(called by `make_move`) each have a stack frame of about 6,460 bytes, for
+three lines of code. That's the whole `KEYS` table (6,344 bytes), copied onto
+the stack because `KEYS` is a `const`.
 1. In `zobrist.rs`, change `pub const KEYS` to `pub static KEYS`.
-2. Run `codetrace record make_move`. The frame drops from 6,400 bytes to 48.
+2. Run `codetrace record make_move`. Each frame drops from about 6,460 bytes
+   to 112.
 3. Compare `cargo build && target/debug/sober-chess bench 3` before and after.
    The debug build gets about 10% faster. Release builds barely change,
    because the optimiser had already removed the copies.
@@ -187,7 +189,7 @@ each) but only hold 0–63.
 1. Make them `u8`, and fix every compiler error. The errors are the lesson:
    each one is a place that depended on the type.
 2. `Entry` gets smaller too. Measure `bench`. The node count must stay at
-   1,230,287, and nodes per second should go up.
+   1,281,958, and nodes per second should go up.
 
 **C. Watch the race condition.** The `search` scenario in `codetrace.toml`
 has no `quit`. Add `quit\n` to its `stdin`, record it again, and see the

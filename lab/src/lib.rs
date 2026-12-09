@@ -15,6 +15,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../../src/bitboard.rs"]
+mod bitboard;
 #[path = "../../src/board.rs"]
 mod board;
 #[path = "../../src/eval.rs"]
@@ -27,6 +29,8 @@ mod moves;
 mod piece;
 #[path = "../../src/search.rs"]
 mod search;
+#[path = "../../src/strength.rs"]
+mod strength;
 #[path = "../../src/time.rs"]
 mod time;
 #[path = "../../src/tt.rs"]

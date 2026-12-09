@@ -160,7 +160,7 @@ dl.gl dt{font-weight:700}dl.gl dd{margin:0}
       <div class="figs" id="evalFigs"></div>
       <div class="scroll"><table id="evalTable"></table></div>
       <div class="box"><b>The worked sum</b><div id="evalSum" class="mono" style="margin-top:6px;line-height:1.8"></div></div>
-      <div class="refs"><code>src/eval.rs:200 evaluate</code><code>src/eval.rs:28 MATERIAL_MG</code><code>src/eval.rs:63 piece-square tables</code><code>src/eval.rs:277 evaluate_pawn</code><code>src/eval.rs:367 mop_up</code></div>
+      <div class="refs"><code>src/eval.rs:201 evaluate</code><code>src/eval.rs:29 MATERIAL_MG</code><code>src/eval.rs:64 piece-square tables</code><code>src/eval.rs:278 evaluate_pawn</code><code>src/eval.rs:371 mop_up</code></div>
       <div class="box try"><b>Try this</b><p>Load the <em>Passed pawns</em> position and note the passed-pawn rows. Now open <code>src/eval.rs</code>, double the numbers in <code>PASSED_PAWN_EG</code>, run <code>lab/build.sh</code> and reload this page. Which side's score moved, and by how much? Then run <code>cargo test</code>: does <code>advanced_passed_pawn_is_worth_more</code> still pass?</p></div>
     </div>
 
@@ -187,8 +187,8 @@ dl.gl dt{font-weight:700}dl.gl dd{margin:0}
           <dt>Scores</dt><dd>Negamax: every score is from the point of view of the side to move at that node, so a parent sees its child's score with the sign flipped. Rows below show scores from the parent's side. ≤ and ≥ mark bounds from a cutoff rather than exact values.</dd>
         </dl>
       </details>
-      <div class="refs"><code>src/search.rs:161 iterative deepening</code><code>src/search.rs:213 negamax_node</code><code>src/search.rs:254 TT probe</code><code>src/search.rs:293 zero window</code><code>src/search.rs:355 quiescence</code><code>src/search.rs:443 move ordering</code></div>
-      <div class="box try"><b>Try this</b><p>From the start position at depth 6, the engine searches <b>69,200</b> nodes. In <code>order_score</code> (<code>src/search.rs:443</code>), comment out the killer-move lines, run <code>lab/build.sh</code>, reload, and search again. How many more nodes does it take? That number is what move ordering is worth. Put it back and check <code>cargo run --release -- bench 5</code> prints 1,230,287 again.</p></div>
+      <div class="refs"><code>src/search.rs:185 iterative deepening</code><code>src/search.rs:240 negamax_node</code><code>src/search.rs:281 TT probe</code><code>src/search.rs:322 zero window</code><code>src/search.rs:375 quiescence</code><code>src/search.rs:470 move ordering</code></div>
+      <div class="box try"><b>Try this</b><p>From the start position at depth 6, the engine searches <b>95,595</b> nodes. In <code>order_score</code> (<code>src/search.rs:470</code>), comment out the killer-move lines, run <code>lab/build.sh</code>, reload, and search again. How many more nodes does it take? That number is what move ordering is worth. Put it back and check <code>cargo run --release -- bench 5</code> prints 1,281,958 again.</p></div>
     </div>
 
     <div class="pane" id="p-perft">
@@ -197,7 +197,7 @@ dl.gl dt{font-weight:700}dl.gl dd{margin:0}
       <div class="bar"><label for="pdepth">Depth</label><select id="pdepth"></select><button id="runPerft" class="go">Count</button></div>
       <div class="figs" id="perftFigs"></div>
       <div class="scroll"><table id="perftTable"></table></div>
-      <div class="refs"><code>src/movegen.rs:257 generate_pseudo_legal_moves</code><code>src/movegen.rs:289 try_move</code><code>src/movegen.rs:316 perft</code><code>src/board.rs:239 make_move</code></div>
+      <div class="refs"><code>src/movegen.rs:190 generate_pseudo_legal_moves</code><code>src/movegen.rs:219 try_move</code><code>src/movegen.rs:246 perft</code><code>src/board.rs:253 make_move</code></div>
       <div class="box try"><b>Try this</b><p>Break something on purpose: in <code>make_move</code>, comment out the line that removes the en-passant victim. Rebuild, load <em>Kiwipete</em> and count to depth 3. The total stops matching 97,862. Use divide to find which first move's count changed, then play that move and divide again. That's exactly how engine authors hunt move-generator bugs.</p></div>
     </div>
 
@@ -227,17 +227,17 @@ const PERFT_KNOWN = {
   'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -': [1,48,2039,97862,4085603],
 };
 const METRO = [
-  ['var(--amber)','UCI loop','src/uci.rs:106 handle','A GUI sends text commands. <code>position</code> builds the board, <code>go</code> starts a search on a worker thread so <code>stop</code> still gets answered.',null],
-  ['var(--amber)','Board and FEN','src/board.rs:93 from_fen','64 squares in an array, 0 = a8 … 63 = h1. A FEN string becomes a <code>Board</code> with side to move, castling rights and en passant square.','#perft'],
+  ['var(--amber)','UCI loop','src/uci.rs:124 handle','A GUI sends text commands. <code>position</code> builds the board, <code>go</code> starts a search on a worker thread so <code>stop</code> still gets answered.',null],
+  ['var(--amber)','Board and FEN','src/board.rs:105 from_fen','64 squares in an array, 0 = a8 … 63 = h1. A FEN string becomes a <code>Board</code> with side to move, castling rights and en passant square.','#perft'],
   ['var(--amber)','Time','src/time.rs:76 plan','Turns the clock into a soft limit (don\'t start another iteration) and a hard limit (abort now).',null],
-  ['var(--red)','Iterative deepening','src/search.rs:137 search','Searches depth 1, then 2, then 3… Each pass is quick and fills the hash table and the best line, which makes the next pass much faster.','#search'],
-  ['var(--red)','Negamax with PVS','src/search.rs:213 negamax_node','The heart: try each move, recurse, flip the sign, keep the best. α-β skips moves that can\'t matter; zero-window searches make that cheaper still.','#search'],
-  ['var(--red)','Move ordering','src/search.rs:443 order_score','Best guesses first: the hash move, then captures (most valuable victim first), then killer moves, then quiet moves by history. Good order means early cutoffs.','#search'],
-  ['var(--blue)','Move generation','src/movegen.rs:257 generate_pseudo_legal_moves','Every move the pieces could make, ignoring checks. <code>try_move</code> plays it and throws it away if the own king is left in check.','#perft'],
-  ['var(--blue)','Making a move and hashing','src/board.rs:239 make_move','Moves the piece, handles castling, en passant and promotion, and updates the Zobrist hash by XOR-ing keys in and out.','#perft'],
+  ['var(--red)','Iterative deepening','src/search.rs:155 search','Searches depth 1, then 2, then 3… Each pass is quick and fills the hash table and the best line, which makes the next pass much faster.','#search'],
+  ['var(--red)','Negamax with PVS','src/search.rs:240 negamax_node','The heart: try each move, recurse, flip the sign, keep the best. α-β skips moves that can\'t matter; zero-window searches make that cheaper still.','#search'],
+  ['var(--red)','Move ordering','src/search.rs:470 order_score','Best guesses first: the hash move, then captures (most valuable victim first), then killer moves, then quiet moves by history. Good order means early cutoffs.','#search'],
+  ['var(--blue)','Move generation','src/movegen.rs:190 generate_pseudo_legal_moves','Every move the pieces could make, ignoring checks. <code>try_move</code> plays it and throws it away if the own king is left in check.','#perft'],
+  ['var(--blue)','Making a move and hashing','src/board.rs:253 make_move','Moves the piece, handles castling, en passant and promotion, and updates the Zobrist hash by XOR-ing keys in and out.','#perft'],
   ['var(--red)','Transposition table','src/tt.rs:48 probe','Remembers results by hash, so a position reached by a different move order isn\'t searched again.','#search'],
-  ['var(--red)','Quiescence','src/search.rs:355 quiescence_node','At the horizon, keep playing captures until things are calm, so the evaluation is never taken mid-exchange.','#search'],
-  ['var(--green)','Evaluation','src/eval.rs:200 evaluate','Material plus piece-square tables plus pawn structure, rook files and the bishop pair, blended between middlegame and endgame values by how much material is left.','#eval'],
+  ['var(--red)','Quiescence','src/search.rs:382 quiescence_node','At the horizon, keep playing captures until things are calm, so the evaluation is never taken mid-exchange.','#search'],
+  ['var(--green)','Evaluation','src/eval.rs:201 evaluate','Material plus piece-square tables plus pawn structure, rook files and the bishop pair, blended between middlegame and endgame values by how much material is left.','#eval'],
 ];
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

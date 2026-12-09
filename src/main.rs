@@ -1,10 +1,12 @@
 mod bench;
+mod bitboard;
 mod board;
 mod eval;
 mod movegen;
 mod moves;
 mod piece;
 mod search;
+mod strength;
 mod time;
 mod tt;
 mod uci;

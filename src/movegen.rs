@@ -1,32 +1,11 @@
+use crate::bitboard::{
+    bishop_attacks, bit, queen_attacks, rook_attacks, row_mask, squares, Bitboard, KING_ATTACKS,
+    KNIGHT_ATTACKS, PAWN_ATTACKS,
+};
 use crate::board::Board;
 use crate::moves::{Move, MoveFlag};
 use crate::piece::{Color, Piece, PieceType};
 
-/// (file delta, row delta) pairs. Row 0 is rank 8, so +1 row moves toward White.
-type Offset = (i32, i32);
-
-const KNIGHT_OFFSETS: [Offset; 8] = [
-    (1, 2),
-    (2, 1),
-    (2, -1),
-    (1, -2),
-    (-1, -2),
-    (-2, -1),
-    (-2, 1),
-    (-1, 2),
-];
-const KING_OFFSETS: [Offset; 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
-const ROOK_DIRECTIONS: [Offset; 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
-const BISHOP_DIRECTIONS: [Offset; 4] = [(-1, -1), (1, 1), (-1, 1), (1, -1)];
 const PROMOTION_PIECES: [PieceType; 4] = [
     PieceType::Queen,
     PieceType::Rook,
@@ -34,56 +13,30 @@ const PROMOTION_PIECES: [PieceType; 4] = [
     PieceType::Knight,
 ];
 
-/// Moves `square` by an offset, returning `None` if it would leave the board.
-/// Working in file/row coordinates means rays can't wrap around board edges.
-fn step(square: usize, (df, dr): Offset) -> Option<usize> {
-    let file = (square % 8) as i32 + df;
-    let row = (square / 8) as i32 + dr;
-    if (0..8).contains(&file) && (0..8).contains(&row) {
-        Some((row * 8 + file) as usize)
-    } else {
-        None
-    }
-}
+/// Every piece of color `by` that attacks `square`.
+///
+/// It works backwards: put an imaginary knight on `square`; the squares it
+/// could jump to are exactly where an enemy knight would attack it from. The
+/// same holds for every piece type, so each line is one table lookup (or one
+/// ray walk for sliders) and one AND.
+pub fn attackers(board: &Board, square: usize, by: Color) -> Bitboard {
+    let occupied = board.occupied();
+    let of = |kind| board.pieces_of(kind, by);
+    let rook_like = of(PieceType::Rook) | of(PieceType::Queen);
+    let bishop_like = of(PieceType::Bishop) | of(PieceType::Queen);
+    // A pawn of `by` attacks `square` if a pawn of the *other* color standing
+    // on `square` would attack the pawn's square.
+    let pawn_sources = PAWN_ATTACKS[by.opposite().index()][square];
 
-/// Walks from `square` in `dir` and returns the first occupied square, if any.
-fn first_piece_along(board: &Board, square: usize, dir: Offset) -> Option<Piece> {
-    let mut current = square;
-    while let Some(next) = step(current, dir) {
-        if let Some(p) = board.grid[next] {
-            return Some(p);
-        }
-        current = next;
-    }
-    None
+    (KNIGHT_ATTACKS[square] & of(PieceType::Knight))
+        | (KING_ATTACKS[square] & of(PieceType::King))
+        | (pawn_sources & of(PieceType::Pawn))
+        | (rook_attacks(square, occupied) & rook_like)
+        | (bishop_attacks(square, occupied) & bishop_like)
 }
 
 pub fn is_square_attacked(board: &Board, square: usize, by: Color) -> bool {
-    let is = |p: Option<Piece>, kinds: &[PieceType]| matches!(p, Some(p) if p.color == by && kinds.contains(&p.kind));
-
-    let sliders = |dirs: &[Offset], kinds: &[PieceType]| {
-        dirs.iter()
-            .any(|&d| is(first_piece_along(board, square, d), kinds))
-    };
-    if sliders(&ROOK_DIRECTIONS, &[PieceType::Rook, PieceType::Queen])
-        || sliders(&BISHOP_DIRECTIONS, &[PieceType::Bishop, PieceType::Queen])
-    {
-        return true;
-    }
-
-    let leapers = |offsets: &[Offset], kind: PieceType| {
-        offsets
-            .iter()
-            .filter_map(|&o| step(square, o))
-            .any(|t| is(board.grid[t], &[kind]))
-    };
-    if leapers(&KNIGHT_OFFSETS, PieceType::Knight) || leapers(&KING_OFFSETS, PieceType::King) {
-        return true;
-    }
-
-    // An attacking pawn sits one row "behind" the target from its own point of view.
-    let behind = -by.pawn_direction();
-    leapers(&[(-1, behind), (1, behind)], PieceType::Pawn)
+    attackers(board, square, by) != 0
 }
 
 pub fn in_check(board: &Board, color: Color) -> bool {
@@ -107,75 +60,51 @@ fn add_pawn_move(from: usize, to: usize, color: Color, flag: MoveFlag, moves: &m
     }
 }
 
-fn generate_pawn_moves(board: &Board, from: usize, color: Color, moves: &mut Vec<Move>) {
-    let dir = color.pawn_direction();
-    let start_row = match color {
+fn generate_pawn_moves(board: &Board, color: Color, moves: &mut Vec<Move>) {
+    let empty = !board.occupied();
+    let enemy = board.colors[color.opposite().index()];
+    let start_row = row_mask(match color {
         Color::White => 6,
         Color::Black => 1,
+    });
+    let (forward, double_forward): (i32, i32) = match color {
+        Color::White => (-8, -16),
+        Color::Black => (8, 16),
     };
 
-    if let Some(one) = step(from, (0, dir)).filter(|&s| board.grid[s].is_none()) {
-        add_pawn_move(from, one, color, MoveFlag::Quiet, moves);
-        if from / 8 == start_row {
-            if let Some(two) = step(one, (0, dir)).filter(|&s| board.grid[s].is_none()) {
+    for from in squares(board.pieces_of(PieceType::Pawn, color)) {
+        let one = (from as i32 + forward) as usize;
+        if empty & bit(one) != 0 {
+            add_pawn_move(from, one, color, MoveFlag::Quiet, moves);
+            let two = (from as i32 + double_forward) as usize;
+            if start_row & bit(from) != 0 && empty & bit(two) != 0 {
                 moves.push(Move::new(from, two, MoveFlag::DoublePawnPush));
             }
         }
-    }
 
-    for df in [-1, 1] {
-        let Some(target) = step(from, (df, dir)) else {
-            continue;
+        let attacks = PAWN_ATTACKS[color.index()][from];
+        for to in squares(attacks & enemy) {
+            add_pawn_move(from, to, color, MoveFlag::Capture, moves);
+        }
+        if let Some(ep) = board.en_passant {
+            if attacks & bit(ep) != 0 {
+                moves.push(Move::new(from, ep, MoveFlag::EnPassant));
+            }
+        }
+    }
+}
+
+/// Adds a move from `from` to every square in `targets`, which must already
+/// exclude squares holding the mover's own pieces.
+fn add_moves(board: &Board, from: usize, targets: Bitboard, moves: &mut Vec<Move>) {
+    let enemy = board.colors[board.side.opposite().index()];
+    for to in squares(targets) {
+        let flag = if enemy & bit(to) != 0 {
+            MoveFlag::Capture
+        } else {
+            MoveFlag::Quiet
         };
-        match board.grid[target] {
-            Some(p) if p.color != color => {
-                add_pawn_move(from, target, color, MoveFlag::Capture, moves)
-            }
-            None if board.en_passant == Some(target) => {
-                moves.push(Move::new(from, target, MoveFlag::EnPassant))
-            }
-            _ => {}
-        }
-    }
-}
-
-fn generate_sliding_moves(
-    board: &Board,
-    from: usize,
-    color: Color,
-    directions: &[Offset],
-    moves: &mut Vec<Move>,
-) {
-    for &dir in directions {
-        let mut current = from;
-        while let Some(target) = step(current, dir) {
-            match board.grid[target] {
-                None => moves.push(Move::new(from, target, MoveFlag::Quiet)),
-                Some(p) => {
-                    if p.color != color {
-                        moves.push(Move::new(from, target, MoveFlag::Capture));
-                    }
-                    break;
-                }
-            }
-            current = target;
-        }
-    }
-}
-
-fn generate_step_moves(
-    board: &Board,
-    from: usize,
-    color: Color,
-    offsets: &[Offset],
-    moves: &mut Vec<Move>,
-) {
-    for target in offsets.iter().filter_map(|&o| step(from, o)) {
-        match board.grid[target] {
-            None => moves.push(Move::new(from, target, MoveFlag::Quiet)),
-            Some(p) if p.color != color => moves.push(Move::new(from, target, MoveFlag::Capture)),
-            Some(_) => {}
-        }
+        moves.push(Move::new(from, to, flag));
     }
 }
 
@@ -254,33 +183,34 @@ fn generate_castling_moves(board: &Board, from: usize, color: Color, moves: &mut
 
 /// Every move the side to move could make, ignoring whether it leaves its own
 /// king in check. The search filters those out after making the move.
+///
+/// Each piece type is one loop over a bitboard. A piece's moves are its attack
+/// set minus the squares its own side occupies; whatever enemy piece is on a
+/// target square makes that move a capture.
 pub fn generate_pseudo_legal_moves(board: &Board) -> Vec<Move> {
     let color = board.side;
+    let own = board.colors[color.index()];
+    let occupied = board.occupied();
     let mut moves = Vec::with_capacity(64);
-    for (square, piece) in board.grid.iter().enumerate() {
-        let Some(piece) = piece.filter(|p| p.color == color) else {
-            continue;
-        };
-        match piece.kind {
-            PieceType::Pawn => generate_pawn_moves(board, square, color, &mut moves),
-            PieceType::Knight => {
-                generate_step_moves(board, square, color, &KNIGHT_OFFSETS, &mut moves)
-            }
-            PieceType::Bishop => {
-                generate_sliding_moves(board, square, color, &BISHOP_DIRECTIONS, &mut moves)
-            }
-            PieceType::Rook => {
-                generate_sliding_moves(board, square, color, &ROOK_DIRECTIONS, &mut moves)
-            }
-            PieceType::Queen => {
-                generate_sliding_moves(board, square, color, &ROOK_DIRECTIONS, &mut moves);
-                generate_sliding_moves(board, square, color, &BISHOP_DIRECTIONS, &mut moves);
-            }
-            PieceType::King => {
-                generate_step_moves(board, square, color, &KING_OFFSETS, &mut moves);
-                generate_castling_moves(board, square, color, &mut moves);
-            }
+
+    generate_pawn_moves(board, color, &mut moves);
+
+    type Attacks = fn(usize, Bitboard) -> Bitboard;
+    let pieces: [(PieceType, Attacks); 5] = [
+        (PieceType::Knight, |sq, _| KNIGHT_ATTACKS[sq]),
+        (PieceType::Bishop, bishop_attacks),
+        (PieceType::Rook, rook_attacks),
+        (PieceType::Queen, queen_attacks),
+        (PieceType::King, |sq, _| KING_ATTACKS[sq]),
+    ];
+    for (kind, attacks) in pieces {
+        for from in squares(board.pieces_of(kind, color)) {
+            add_moves(board, from, attacks(from, occupied) & !own, &mut moves);
         }
+    }
+
+    if let Some(king) = board.king_square(color) {
+        generate_castling_moves(board, king, color, &mut moves);
     }
     moves
 }
@@ -353,6 +283,39 @@ mod tests {
         for m in legal_moves(board) {
             let next = try_move(board, m).unwrap();
             assert_hash_consistent(&next, depth - 1);
+        }
+    }
+
+    /// Walks the move tree checking that the bitboards and the grid agree.
+    fn assert_bitboards_match_grid(board: &Board, depth: u32) {
+        let mut pieces = [[0; 6]; 2];
+        for (square, piece) in board.grid.iter().enumerate() {
+            if let Some(p) = piece {
+                pieces[p.color.index()][p.kind.index()] |= 1u64 << square;
+            }
+        }
+        assert_eq!(board.pieces, pieces, "{}", board.to_fen());
+        for color in 0..2 {
+            let all = pieces[color].iter().fold(0, |a, b| a | b);
+            assert_eq!(board.colors[color], all, "{}", board.to_fen());
+        }
+        if depth == 0 {
+            return;
+        }
+        for m in legal_moves(board) {
+            assert_bitboards_match_grid(&try_move(board, m).unwrap(), depth - 1);
+        }
+    }
+
+    #[test]
+    fn bitboards_match_grid() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        ] {
+            assert_bitboards_match_grid(&Board::from_fen(fen).unwrap(), 3);
         }
     }
 

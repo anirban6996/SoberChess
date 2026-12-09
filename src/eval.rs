@@ -8,6 +8,7 @@
 //! White's point of view with rank 8 at the top, exactly as the board looks;
 //! Black uses the same tables mirrored.
 
+use crate::bitboard::{file_mask, row_mask};
 use crate::board::Board;
 use crate::piece::{Color, PieceType};
 
@@ -323,19 +324,22 @@ fn evaluate_pawn(
 fn is_passed(board: &Board, square: usize, color: Color) -> bool {
     let file = square % 8;
     let row = square / 8;
-    let rows_ahead = match color {
-        Color::White => 0..row,
-        Color::Black => row + 1..8,
-    };
-    let enemy_pawn = crate::piece::Piece::new(PieceType::Pawn, color.opposite());
-    for r in rows_ahead {
-        for f in file.saturating_sub(1)..=(file + 1).min(7) {
-            if board.grid[r * 8 + f] == Some(enemy_pawn) {
-                return false;
-            }
-        }
+    let mut files = file_mask(file);
+    if file > 0 {
+        files |= file_mask(file - 1);
     }
-    true
+    if file < 7 {
+        files |= file_mask(file + 1);
+    }
+    // Rows strictly in front of the pawn. White moves toward row 0.
+    let ahead = (0..8)
+        .filter(|&r| match color {
+            Color::White => r < row,
+            Color::Black => r > row,
+        })
+        .fold(0, |set, r| set | row_mask(r));
+    let enemy_pawns = board.pieces_of(PieceType::Pawn, color.opposite());
+    enemy_pawns & files & ahead == 0
 }
 
 fn evaluate_rook(square: usize, color: Color, pawn_files: &PawnFiles, totals: &mut Totals) {
