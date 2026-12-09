@@ -165,7 +165,8 @@ The suite covers:
 
 ## Ideas for next steps
 
-Roughly in order of strength gained per effort:
+The working plan, including NNUE, is in [TODO.md](TODO.md). Roughly in order
+of strength gained per effort:
 - null-move pruning;
 - late move reductions;
 - aspiration windows;
