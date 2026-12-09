@@ -11,6 +11,15 @@
 use crate::board::Board;
 use crate::piece::{Color, PieceType};
 
+/// Hooks for the browser lab (`lab/`), which shows each term of the evaluation.
+/// They compile to nothing in the engine itself.
+macro_rules! lab {
+    ($($hook:tt)*) => {
+        #[cfg(sober_lab)]
+        crate::trace::$($hook)*;
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Tuning parameters
 // ---------------------------------------------------------------------------
@@ -209,6 +218,20 @@ pub fn evaluate(board: &Board) -> i32 {
             MATERIAL_MG[kind] + PST_MG[kind][t],
             MATERIAL_EG[kind] + PST_EG[kind][t],
         );
+        lab!(eval_term(
+            "material",
+            Some(square),
+            piece.color,
+            MATERIAL_MG[kind],
+            MATERIAL_EG[kind]
+        ));
+        lab!(eval_term(
+            "piece-square",
+            Some(square),
+            piece.color,
+            PST_MG[kind][t],
+            PST_EG[kind][t]
+        ));
         phase += PHASE_WEIGHT[kind];
 
         match piece.kind {
@@ -222,6 +245,13 @@ pub fn evaluate(board: &Board) -> i32 {
     for color in [Color::White, Color::Black] {
         if bishops[color.index()] >= 2 {
             totals.add(color, BISHOP_PAIR_MG, BISHOP_PAIR_EG);
+            lab!(eval_term(
+                "bishop pair",
+                None,
+                color,
+                BISHOP_PAIR_MG,
+                BISHOP_PAIR_EG
+            ));
         }
     }
 
@@ -230,9 +260,12 @@ pub fn evaluate(board: &Board) -> i32 {
     let eg = totals.eg[0] - totals.eg[1];
     let mut score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 
+    lab!(eval_blend(phase, mg, eg, score));
+
     let no_pawns = pawn_files.iter().flatten().all(|&n| n == 0);
     if no_pawns {
         score += mop_up(board, score);
+        lab!(eval_mop_up(score));
     }
 
     match board.side {
@@ -254,13 +287,34 @@ fn evaluate_pawn(
 
     if own[file] > 1 {
         totals.add(color, DOUBLED_PAWN_MG, DOUBLED_PAWN_EG);
+        lab!(eval_term(
+            "doubled pawn",
+            Some(square),
+            color,
+            DOUBLED_PAWN_MG,
+            DOUBLED_PAWN_EG
+        ));
     }
     if neighbour_files.clone().all(|f| f == file || own[f] == 0) {
         totals.add(color, ISOLATED_PAWN_MG, ISOLATED_PAWN_EG);
+        lab!(eval_term(
+            "isolated pawn",
+            Some(square),
+            color,
+            ISOLATED_PAWN_MG,
+            ISOLATED_PAWN_EG
+        ));
     }
     if is_passed(board, square, color) {
         let rank = relative_rank(square, color);
         totals.add(color, PASSED_PAWN_MG[rank], PASSED_PAWN_EG[rank]);
+        lab!(eval_term(
+            "passed pawn",
+            Some(square),
+            color,
+            PASSED_PAWN_MG[rank],
+            PASSED_PAWN_EG[rank]
+        ));
     }
 }
 
@@ -290,8 +344,22 @@ fn evaluate_rook(square: usize, color: Color, pawn_files: &PawnFiles, totals: &m
     let enemy = pawn_files[color.opposite().index()][file];
     if own == 0 && enemy == 0 {
         totals.add(color, ROOK_OPEN_FILE_MG, ROOK_OPEN_FILE_EG);
+        lab!(eval_term(
+            "rook on open file",
+            Some(square),
+            color,
+            ROOK_OPEN_FILE_MG,
+            ROOK_OPEN_FILE_EG
+        ));
     } else if own == 0 {
         totals.add(color, ROOK_SEMI_OPEN_FILE_MG, ROOK_SEMI_OPEN_FILE_EG);
+        lab!(eval_term(
+            "rook on semi-open file",
+            Some(square),
+            color,
+            ROOK_SEMI_OPEN_FILE_MG,
+            ROOK_SEMI_OPEN_FILE_EG
+        ));
     }
 }
 

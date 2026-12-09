@@ -44,3 +44,16 @@ build_presets.json
 # --- OS Trash ---
 .DS_Store
 Thumbs.db
+
+# --- Elo test games ---
+/.elo/
+
+# --- Lab (WebAssembly build) ---
+/lab/target/
+/lab/www/sober_lab.wasm
+
+# --- codetrace recordings (~/Dev/codetrace) ---
+/.codetrace/
+
+# --- Python ---
+__pycache__/

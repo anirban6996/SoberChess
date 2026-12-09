@@ -1,0 +1,51 @@
+# Scenarios for codetrace (https://github.com/anirban6996/codetrace): real runs of the engine, recorded
+# line by line with gdb.  `codetrace record`, then `codetrace view`.
+
+[project]
+name = "SoberChess"
+language = "rust"
+source = ["src"]
+build = "cargo build --quiet"        # debug profile: no optimisation, full debug info
+binary = "target/debug/sober-chess"
+
+[[scenario]]
+id = "startup"
+title = "From main() to a parsed position"
+description = "The program starts, enters the UCI loop, reads one line of input and turns it into a Board. Follow main → uci::run → Engine::handle → Position::parse."
+start = "sober_chess::main"         # Rust: name the crate, or gdb picks the C-level main
+stdin = "position startpos moves e2e4\nquit\n"
+over = ["generate_pseudo_legal_moves", "try_move", "^Board::from_fen", "starting_position",
+        "Searcher::new", "TranspositionTable::new", "fmt", "to_string", "^send"]
+max_steps = 1500
+
+[[scenario]]
+id = "fen"
+title = "Board::from_fen: text into a struct"
+description = "Parsing a FEN string character by character into the 64-square array. A good one for watching loops, match and the ? operator."
+start = "src/board.rs:/pub fn from_fen/"
+stdin = "position fen 4k3/8/8/8/8/8/4P3/4K3 w - - 0 1\nquit\n"
+over = ["compute_hash", "from_symbol", "square_from_notation"]
+max_steps = 1500
+
+[[scenario]]
+id = "make_move"
+title = "Board::make_move: changing state in place"
+description = "Playing e2e4 on the real game board: the piece moves in the array, castling rights and en passant update, and the hash is patched with XOR."
+start = "src/uci.rs:/position.board.make_move\\(m\\)/"
+enter = true
+stdin = "position startpos moves e2e4\nquit\n"
+max_steps = 400
+
+[[scenario]]
+id = "search"
+title = "A depth-2 search: recursion on the stack"
+description = "Iterative deepening calls negamax, which calls itself once per move. Watch the call stack grow and shrink, and the stack frames each call takes. Runs on the search thread."
+start = "src/search.rs:/self.start = Instant::now\\(\\)/"
+# No "quit": the main thread would read it at once and stop the search (a race).
+# At end of input the engine lets the search finish instead.
+stdin = "position fen 4k3/8/8/8/8/8/8/R3K3 w - - 0 1\ngo depth 2\n"
+over = ["generate_pseudo_legal_moves", "try_move", "legal_moves", "^evaluate", "order_score", "in_check",
+        "is_draw", "probe", "^TranspositionTable::store", "should_stop", "pick_next", "update_pv",
+        "record_quiet_cutoff", "age_history", "^plan", "hashfull", "score_to_tt", "score_from_tt",
+        "is_tactical", "fmt", "clone", "elapsed", "captured_piece", "info_line", "^send"]
+max_steps = 1500
