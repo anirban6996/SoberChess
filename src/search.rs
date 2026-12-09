@@ -455,8 +455,14 @@ impl Searcher {
     /// 50-move rule, repetition (one repeat counts, which is standard inside a
     /// search) and insufficient material.
     fn is_draw(&self, board: &Board) -> bool {
-        if board.halfmove_clock >= 100 || board.is_insufficient_material() {
+        if board.is_insufficient_material() {
             return true;
+        }
+        // 50-move rule, except that a checkmate on the 100th half-move still
+        // wins (FIDE Laws 9.3). This runs rarely, so generating moves is fine.
+        if board.halfmove_clock >= 100 {
+            let checkmated = in_check(board, board.side) && legal_moves(board).is_empty();
+            return !checkmated;
         }
         // Only positions with the same side to move, since the last capture or
         // pawn move, can repeat.
@@ -617,6 +623,18 @@ mod tests {
         let after = try_move(&Board::from_fen(fen).unwrap(), best.unwrap()).unwrap();
         assert!(legal_moves(&after).is_empty() && in_check(&after, Color::Black));
         assert_eq!(score, MATE - 1);
+    }
+
+    #[test]
+    fn checkmate_beats_the_fifty_move_rule() {
+        // Qb8 is mate and is the 100th half-move without a capture or pawn
+        // move. The mate stands; it isn't a draw.
+        let (best, score) = search("7k/8/6K1/8/8/8/8/1Q6 w - - 99 120", 3);
+        assert_eq!(best.unwrap().to_string(), "b1b8");
+        assert_eq!(score, MATE - 1);
+        // Without a mate, the 100th half-move is a draw.
+        let (_, score) = search("7k/8/8/8/8/8/8/KR6 w - - 99 120", 3);
+        assert_eq!(score, 0);
     }
 
     #[test]
