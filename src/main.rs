@@ -6,6 +6,7 @@ mod movegen;
 mod moves;
 mod piece;
 mod search;
+mod strength;
 mod time;
 mod tt;
 mod uci;

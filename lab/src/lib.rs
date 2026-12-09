@@ -29,6 +29,8 @@ mod moves;
 mod piece;
 #[path = "../../src/search.rs"]
 mod search;
+#[path = "../../src/strength.rs"]
+mod strength;
 #[path = "../../src/time.rs"]
 mod time;
 #[path = "../../src/tt.rs"]

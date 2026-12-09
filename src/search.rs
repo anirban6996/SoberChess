@@ -26,6 +26,7 @@ use crate::movegen::{
 };
 use crate::moves::{Move, MoveFlag};
 use crate::piece::PieceType;
+use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
 use crate::tt::{Bound, TranspositionTable};
 
@@ -101,6 +102,10 @@ pub struct Searcher {
     start: Instant,
     budget: TimeBudget,
     node_limit: Option<u64>,
+    /// Handicap for playing weaker on purpose (see strength.rs).
+    strength: Strength,
+    /// Changes every game so a weakened engine makes different mistakes.
+    noise_seed: u64,
 }
 
 impl Searcher {
@@ -118,7 +123,19 @@ impl Searcher {
             start: Instant::now(),
             budget: TimeBudget::UNLIMITED,
             node_limit: None,
+            strength: Strength::FULL,
+            noise_seed: random_seed(),
         }
+    }
+
+    pub fn set_strength(&mut self, strength: Strength) {
+        self.strength = strength;
+    }
+
+    /// The static evaluation, plus the strength handicap's noise (zero at full
+    /// strength).
+    fn evaluate(&self, board: &Board) -> i32 {
+        evaluate(board) + self.strength.noise(board.hash, self.noise_seed)
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
@@ -130,6 +147,7 @@ impl Searcher {
         self.tt.clear();
         *self.history = [[0; 64]; 64];
         self.killers = [[None; 2]; MAX_PLY];
+        self.noise_seed = random_seed();
     }
 
     /// Searches `board` and returns the best move, or `None` if there are no legal
@@ -143,7 +161,13 @@ impl Searcher {
     ) -> Option<Move> {
         self.start = Instant::now();
         self.budget = time::plan(limits, board.side);
+        // The strength handicap's node cap starts at depth 2 (below), so even
+        // the weakest level finishes one full iteration and picks a real move.
         self.node_limit = limits.nodes;
+        let handicap_limit = match (limits.nodes, self.strength.node_limit()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.nodes = 0;
         self.stopped = false;
         self.killers = [[None; 2]; MAX_PLY];
@@ -159,6 +183,9 @@ impl Searcher {
             .clamp(1, MAX_PLY as i32 - 1);
 
         for depth in 1..=max_depth {
+            if depth == 2 {
+                self.node_limit = handicap_limit;
+            }
             self.seldepth = 0;
             lab!(iteration(depth));
             let score = self.negamax(board, depth, -INFINITY, INFINITY, 0);
@@ -241,7 +268,7 @@ impl Searcher {
             }
         }
         if ply >= MAX_PLY - 1 {
-            return evaluate(board);
+            return self.evaluate(board);
         }
 
         let in_check = in_check(board, board.side);
@@ -360,7 +387,7 @@ impl Searcher {
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY - 1 {
-            return evaluate(board);
+            return self.evaluate(board);
         }
 
         let in_check = in_check(board, board.side);
@@ -368,7 +395,7 @@ impl Searcher {
             -MATE + ply as i32
         } else {
             // "Stand pat": the side to move can usually decline to capture.
-            let stand_pat = evaluate(board);
+            let stand_pat = self.evaluate(board);
             if stand_pat >= beta {
                 lab!(note("stand pat"));
                 return stand_pat;
@@ -519,6 +546,15 @@ fn score_from_tt(score: i32, ply: usize) -> i32 {
     } else {
         score
     }
+}
+
+/// A different number each call, without a random-number crate: the standard
+/// library seeds every `RandomState` (the hasher behind `HashMap`) randomly.
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
 }
 
 #[cfg(test)]
