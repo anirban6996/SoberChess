@@ -1,0 +1,45 @@
+{
+ "id": "20261209-110437-c0b0af6",
+ "date": "2026-12-09",
+ "commit": "c0b0af6",
+ "dirty": false,
+ "version": "0.1.0",
+ "stockfish_version": "Stockfish 19",
+ "tc": "10+0.1",
+ "hash": 64,
+ "concurrency": 4,
+ "book": "8moves_v3.pgn",
+ "note": "First measurement: alpha-beta PVS, TT, quiescence, killers/history, hand-tuned eval",
+ "rating": 2164,
+ "ci95": 44,
+ "games": 300,
+ "levels": [
+  {
+   "stockfish": 1900,
+   "games": 100,
+   "wins": 65,
+   "draws": 5,
+   "losses": 30,
+   "score": 67.5,
+   "estimate": 2027
+  },
+  {
+   "stockfish": 2100,
+   "games": 100,
+   "wins": 55,
+   "draws": 4,
+   "losses": 41,
+   "score": 57.0,
+   "estimate": 2149
+  },
+  {
+   "stockfish": 2300,
+   "games": 100,
+   "wins": 43,
+   "draws": 10,
+   "losses": 47,
+   "score": 48.0,
+   "estimate": 2286
+  }
+ ]
+}
