@@ -72,4 +72,4 @@ lab/
 3. Expose the data through a command in `src/lib.rs`, and draw it in
    `www/index.html`.
 4. Check that the engine is unchanged: `cargo run --release -- bench 5` must
-   print 1,230,287 nodes.
+   print 1,281,958 nodes.

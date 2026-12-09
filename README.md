@@ -9,6 +9,21 @@ Measured strength: **about 2164 ± 44 Elo** on Stockfish's `UCI_Elo` scale
 (roughly CCRL blitz), from 300 games against strength-limited Stockfish.
 Every measured version is in [docs/ELO.md](docs/ELO.md).
 
+## Playing strength
+
+In a GUI, set **Skill Level** (1–20) to play a weaker SoberChess, or turn on
+**UCI_LimitStrength** and pick a **UCI_Elo**. Below level 20 the engine
+searches fewer positions and adds random noise to its judgement, so it makes
+the kind of mistakes a weaker player does. Each game uses different noise.
+
+| Skill Level | 1 | 5 | 10 | 15 | 19 | 20 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Elo (estimate) | ~1000 | ~1300 | ~1600 | ~1850 | ~2050 | 2164 |
+
+Only level 20 has been measured so far; the others are estimates until
+`scripts/calibrate_strength.sh` is run. How it works is in
+[docs/TOOLS.md](docs/TOOLS.md#calibrating-skill-levels).
+
 ## Download
 
 Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS
@@ -40,7 +55,9 @@ Add `target/release/sober-chess` as a UCI engine in
 | Command | Notes |
 | --- | --- |
 | `uci`, `isready`, `ucinewgame`, `quit` | Standard handshake |
-| `setoption name Hash value <MB>` | Transposition table size, 1–4096 MB (default 64) |
+| `setoption name Hash value <MB>` | Memory for the transposition table (positions already searched), 1–4096 MB (default 64) |
+| `setoption name Skill Level value <1-20>` | Play weaker on purpose: 1 is the weakest, 20 (default) is full strength. See [Playing strength](#playing-strength) |
+| `setoption name UCI_LimitStrength value true` + `setoption name UCI_Elo value <elo>` | Ask for a rating instead of a level; overrides Skill Level while on |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
 | `go movetime <ms>`, `go depth <n>`, `go nodes <n>`, `go infinite` | |
@@ -155,7 +172,8 @@ Roughly in order of strength gained per effort:
 - a better transposition-table replacement scheme;
 - static exchange evaluation for capture ordering and pruning;
 - king safety and mobility in the eval;
-- bitboards for raw speed (currently around 1M nodes/s).
+- make/unmake instead of copying the board for every move, and magic
+  bitboards for sliders (raw speed; currently around 1.2M nodes/s).
 
 ## License
 

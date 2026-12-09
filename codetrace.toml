@@ -1,5 +1,6 @@
 # Scenarios for codetrace (https://github.com/anirban6996/codetrace): real runs of the engine, recorded
 # line by line with gdb.  `codetrace record`, then `codetrace view`.
+# Each [[scenario.note]] is shown in the viewer's Guide box when the trace reaches that line.
 
 [project]
 name = "SoberChess"
@@ -18,6 +19,56 @@ over = ["generate_pseudo_legal_moves", "try_move", "^Board::from_fen", "starting
         "Searcher::new", "TranspositionTable::new", "fmt", "to_string", "^send"]
 max_steps = 1500
 
+
+[[scenario.note]]
+at = 'src/main.rs:/let args: Vec<String>/'
+text = '''
+Execution starts here, in Rust's main (gdb skipped the C runtime and Rust's startup code before it).
+args is a Vec: Rust's growable array, i.e. a pointer, a length and a capacity, like a malloc'd array plus two size_t's.
+It owns its memory and frees it automatically when it goes out of scope. There's no free() anywhere in this program.'''
+
+[[scenario.note]]
+at = 'src/main.rs:/None \| Some\("uci"\) =>/'
+text = '''
+No arguments, so this arm runs. Note what's created on this line: a locked stdin (input) and an Arc<Mutex<stdout>>,
+a reference-counted, lock-protected handle to stdout that two threads can share safely. Press → to step into run().'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/let mut engine = Engine::new\(out\)/'
+text = '''
+`out` is *moved* into Engine::new: after this line, run() can no longer use it. Ownership passed to the engine.
+That's Rust's main rule: every value has exactly one owner, checked at compile time.'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/for line in input.lines\(\)/'
+text = '''
+The main loop of the whole program: read a line, handle it, repeat. Everything the engine does starts from here.
+input.lines() is an iterator: each turn of the loop asks it for the next line.'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/if !engine.handle\(&line\?\)/'
+text = '''
+`line?` means: if reading failed, return the error from run() right now; otherwise unwrap the String.
+`&` lends handle() a reference to it: handle can read the line but doesn't take ownership.'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/let tokens: Vec<&str> = line.split_whitespace/'
+text = '''
+Splits the line into words. Each &str is a (pointer, length) pair pointing *into* the original line: no copying.
+The compiler guarantees `line` outlives `tokens`, so these can never dangle.'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/let moves_at = args.iter\(\).position/'
+text = '''
+Position::parse turns `position startpos moves e2e4` into a Board. It returns Result<Position, String>:
+either the new position, or an error message. No exceptions, no error codes in globals.'''
+
+[[scenario.note]]
+at = 'src/uci.rs:/let m = legal_moves\(&position.board\)/'
+text = '''
+To apply "e2e4", it generates every legal move and finds the one whose text matches.
+Simple rather than fast, which is fine: this runs once per command, not millions of times like the search.'''
+
 [[scenario]]
 id = "fen"
 title = "Board::from_fen: text into a struct"
@@ -27,6 +78,50 @@ stdin = "position fen 4k3/8/8/8/8/8/4P3/4K3 w - - 0 1\nquit\n"
 over = ["compute_hash", "from_symbol", "square_from_notation"]
 max_steps = 1500
 
+
+[[scenario.note]]
+at = 'src/board.rs:/let mut fields = fen.split_whitespace/'
+text = '''
+FEN is a one-line text description of a chess position, and from_fen is a small parser: text in, struct out.
+It returns Result<Board, String>, so every malformed input becomes an Err with a message instead of a crash.
+split_whitespace() doesn't split anything yet: it returns an iterator that hands out one word each time it's asked.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/let placement = fields.next\(\).ok_or/'
+text = '''
+fields is an iterator over the space-separated parts. next() returns Option<&str>: Some(text) or None.
+`.ok_or("...")?` turns None into an error and returns it immediately: the ? operator is early return on failure.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/let mut grid: \[Option<Piece>; 64\] = \[None; 64\]/'
+text = '''
+The 64-square board as a plain array on the stack, every square starting empty (None).
+Its type is [Option<Piece>; 64]: 128 bytes, no heap allocation.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/for \(row, text\) in rows.iter\(\).enumerate\(\)/'
+text = '''
+enumerate() pairs each item with its index, like `for (int row = 0; ...)` with the element in hand.
+Watch row and text in Locals change on each pass.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/if let Some\(skip\) = c.to_digit\(10\)/'
+text = '''
+A digit in FEN means "this many empty squares". to_digit returns Some(n) for a digit and None otherwise,
+and `if let` only runs the block when it got a number.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/grid\[row \* 8 \+ col\] = Some\(piece\)/'
+text = '''
+2D to 1D indexing: square = row * 8 + col. Array accesses in Rust are bounds-checked:
+an out-of-range index panics with a message instead of silently writing past the array like C would.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/"w" => Color::White,/'
+text = '''
+match on a string. The `other =>` arm catches everything else and returns an error,
+so every possible input is handled. The compiler won't let you forget a case.'''
+
 [[scenario]]
 id = "make_move"
 title = "Board::make_move: changing state in place"
@@ -35,6 +130,77 @@ start = "src/uci.rs:/position.board.make_move\\(m\\)/"
 enter = true
 stdin = "position startpos moves e2e4\nquit\n"
 max_steps = 400
+
+
+[[scenario.note]]
+at = 'src/board.rs:/let actor = self.grid\[m.from\]/'
+text = '''
+make_move(&mut self, m: Move): self is a mutable borrow of the Board, like a Board* in C,
+but while it's held, nothing else can read or write the board. m is passed by value (copied, 24 bytes).
+.expect() unwraps the Option: if the square were empty the program would stop with that message, not read garbage.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/let captured = self.grid\[m.to\]/'
+text = '''
+Each square is Option<Piece>: Some(piece) or None. Here None, since e4 is empty.
+Option<Piece> is still 2 bytes: Rust stores None in a bit pattern Piece can never have, so "maybe" costs nothing.'''
+
+
+[[scenario.note]]
+at = 'src/board.rs:/self.hash \^= KEYS.castling\[self.castling.bits\(\)\]/'
+text = '''
+The hash is a 64-bit fingerprint of the whole position, patched with XOR instead of recomputed.
+XOR is its own inverse: XOR the old state out now, XOR the new state in later. Step in (→) to see bits() pack 4 bools into 0–15.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/if captured.is_some\(\)/'
+text = '''
+is_some() asks the Option a yes/no question without taking the piece out.
+e4 is empty, so nothing is captured and the next line is skipped.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/^        match m.flag \{/'
+text = '''
+match is a switch that must cover every case or the program doesn't compile.
+e2e4 is a DoublePawnPush, so it lands in `_ => {}` and does nothing.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/self.remove_piece\(m.from\);/'
+text = '''
+The move itself: take the pawn off e2, put it on e4. Step in (→) to go inside remove_piece.
+The board stores pieces twice (an array and bitboards), so every change goes through these two helpers,
+which update both copies and the hash together. Then the two copies can never disagree.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/self.pieces\[piece.color.index\(\)\]\[piece.kind.index\(\)\] \^= bit\(square\)/'
+text = '''
+A bitboard is a u64 with one bit per square. All white pawns are one integer.
+XOR with bit(square) flips that square's bit from 1 to 0: the pawn has left e2.
+In C: pieces[WHITE][PAWN] ^= 1ULL << sq;'''
+
+[[scenario.note]]
+at = 'src/board.rs:/self.hash \^= KEYS.pieces\[piece.index\(\)\]\[square\]/'
+text = '''
+Look at this frame's size in the call stack: about 6,400 bytes for a three-line function.
+KEYS is a const, so each use copies the whole 6,344-byte key table onto the stack. LEARNING.md exercise A fixes it.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/self.castling.update_for_square\(m.from\)/'
+text = '''
+self.castling is a struct stored *inside* Board, not behind a pointer.
+update_for_square takes &mut self, so it receives a pointer into the middle of the Board: compare its address in Locals with the Board's.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/DoublePawnPush => Some\(\(m.from \+ m.to\) / 2\)/'
+text = '''
+match used as an expression: its result is assigned to en_passant.
+(52 + 36) / 2 = 44: the square the pawn skipped over.'''
+
+[[scenario.note]]
+at = 'src/board.rs:/self.side = self.side.opposite\(\)/'
+text = '''
+Flip whose turn it is. The board was changed in place: nothing was allocated or copied.
+Compare try_move in movegen.rs, which clones the 280-byte Board first so the search can throw the copy away.'''
 
 [[scenario]]
 id = "search"
@@ -49,3 +215,52 @@ over = ["generate_pseudo_legal_moves", "try_move", "legal_moves", "^evaluate", "
         "record_quiet_cutoff", "age_history", "^plan", "hashfull", "score_to_tt", "score_from_tt",
         "is_tactical", "fmt", "clone", "elapsed", "captured_piece", "info_line", "^send"]
 max_steps = 1500
+
+[[scenario.note]]
+at = 'src/search.rs:/for depth in 1..=max_depth/'
+text = '''
+Iterative deepening: search 1 move deep, then 2, then 3… Each pass is a fresh call to negamax.
+It looks wasteful, but each pass leaves information that makes the next one much faster.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/let score = self.negamax\(board, depth, -INFINITY, INFINITY, 0\)/'
+text = '''
+The root call. Watch the Call stack from here: negamax → negamax_node → negamax → … one pair of frames per move deep.
+That's recursion, and the frame sizes show how much stack each level costs.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/^        self.nodes \+= 1;/'
+text = '''
+Every call to negamax_node is one position examined. Use the timeline strip at the top:
+each bump is the search going one level deeper and coming back.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/if depth <= 0 \{/'
+text = '''
+The base case that stops the recursion. Without it, negamax would call itself until the stack overflowed.
+At depth 0 it switches to quiescence: a smaller search that only looks at captures.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/let Some\(child\) = try_move\(board, m\) else/'
+text = '''
+try_move copies the board, plays the move on the copy, and returns None if it was illegal.
+`let ... else { continue; }` is Rust's way of saying "unwrap this, or skip to the next move".'''
+
+[[scenario.note]]
+at = 'src/search.rs:/-self.negamax\(&child, depth - 1, -beta, -alpha, ply \+ 1\)/'
+text = '''
+The recursive call. Note the minus signs: the score for the opponent is the negative of the score for us,
+so one function serves both sides. Press → to go one level deeper, ↑ to come back out.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/if score >= beta \{/'
+text = '''
+A cutoff: this move is already so good the opponent would never allow this position,
+so the remaining moves don't need searching. `break` leaves the loop early. This is where alpha-beta saves its time.'''
+
+[[scenario.note]]
+at = 'src/search.rs:/let stand_pat = self.evaluate\(board\)/'
+text = '''
+Quiescence starts by scoring the position as it stands, without looking ahead.
+self.evaluate() is evaluate() plus the Skill Level noise, which is zero at full strength.
+It runs in one step here (it's in the `over` list) so the recording stays readable.'''
