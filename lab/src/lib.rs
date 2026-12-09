@@ -15,6 +15,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../../src/bitboard.rs"]
+mod bitboard;
 #[path = "../../src/board.rs"]
 mod board;
 #[path = "../../src/eval.rs"]

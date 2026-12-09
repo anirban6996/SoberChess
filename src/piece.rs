@@ -16,14 +16,6 @@ impl Color {
     pub fn index(self) -> usize {
         self as usize
     }
-
-    /// Row step a pawn of this color takes when advancing (row 0 is rank 8).
-    pub fn pawn_direction(self) -> i32 {
-        match self {
-            Color::White => -1,
-            Color::Black => 1,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

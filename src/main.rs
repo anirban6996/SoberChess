@@ -1,4 +1,5 @@
 mod bench;
+mod bitboard;
 mod board;
 mod eval;
 mod movegen;

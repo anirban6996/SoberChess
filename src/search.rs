@@ -524,6 +524,7 @@ fn score_from_tt(score: i32, ply: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::piece::Color;
 
     fn search(fen: &str, depth: i32) -> (Option<Move>, i32) {
         let board = Board::from_fen(fen).unwrap();
@@ -572,9 +573,13 @@ mod tests {
 
     #[test]
     fn prefers_mate_over_stalemate() {
-        // Most quiet queen moves here stalemate Black; Qe8 is mate.
-        let (best, score) = search("7k/8/4Q1K1/8/8/8/8/8 w - - 0 1", 4);
-        assert_eq!(best.unwrap().to_string(), "e6e8");
+        // Most quiet queen moves here stalemate Black; Qc8 and Qe8 are mate.
+        // Either is right, and which one is found first depends on the order
+        // moves are generated in, so the test checks for mate, not a move.
+        let fen = "7k/8/4Q1K1/8/8/8/8/8 w - - 0 1";
+        let (best, score) = search(fen, 4);
+        let after = try_move(&Board::from_fen(fen).unwrap(), best.unwrap()).unwrap();
+        assert!(legal_moves(&after).is_empty() && in_check(&after, Color::Black));
         assert_eq!(score, MATE - 1);
     }
 
