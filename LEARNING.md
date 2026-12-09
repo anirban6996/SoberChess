@@ -62,7 +62,7 @@ How to read a codebase like this:
 
 ### codetrace: replay a recorded run
 
-`~/Dev/codetrace` records the real program in gdb, one line at a time, and
+[codetrace](https://github.com/anirban6996/codetrace) records the real program in gdb, one line at a time, and
 replays it in the browser. You can step backwards, scrub a timeline, see
 stack frame sizes and watch variables change.
 
@@ -210,7 +210,7 @@ against `compute_hash` over thousands of positions.
    `None`. Use `crate::movegen::legal_moves` to find the move by its
    `to_string()`.
 
-**F. Trace your own C code.** `~/Dev/codetrace/examples/c-list` is a linked
+**F. Trace your own C code.** codetrace's [`examples/c-list`](https://github.com/anirban6996/codetrace/tree/main/examples/c-list) is a linked
 list. Record it and compare its stack frames with Rust's. Then point
 codetrace at something of yours.
 

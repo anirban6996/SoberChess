@@ -85,7 +85,7 @@ lines run out of order.
 
 ## codetrace: replay a recorded run
 
-[codetrace](../../codetrace) (in `~/Dev/codetrace`) runs the debug build
+[codetrace](https://github.com/anirban6996/codetrace) (clone it next to this repo, e.g. `~/Dev/codetrace`) runs the debug build
 under gdb, records every line, the call stack and the locals, and replays
 them in a browser. The scenarios are in `codetrace.toml`.
 

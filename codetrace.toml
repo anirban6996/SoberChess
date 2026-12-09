@@ -1,4 +1,4 @@
-# Scenarios for codetrace (~/Dev/codetrace): real runs of the engine, recorded
+# Scenarios for codetrace (https://github.com/anirban6996/codetrace): real runs of the engine, recorded
 # line by line with gdb.  `codetrace record`, then `codetrace view`.
 
 [project]
