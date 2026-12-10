@@ -344,6 +344,27 @@ impl Board {
         self.hash ^= KEYS.black_to_move;
     }
 
+    /// `make_null_move`, saving what `unmake_null` needs to take it back.
+    pub fn make_null(&mut self) -> Undo {
+        let undo = Undo {
+            captured: None,
+            castling: self.castling,
+            en_passant: self.en_passant,
+            halfmove_clock: self.halfmove_clock,
+            hash: self.hash,
+        };
+        self.make_null_move();
+        undo
+    }
+
+    /// Takes back the last `make_null`.
+    pub fn unmake_null(&mut self, undo: Undo) {
+        self.side = self.side.opposite();
+        self.en_passant = undo.en_passant;
+        self.halfmove_clock = undo.halfmove_clock;
+        self.hash = undo.hash;
+    }
+
     /// Plays `m` on this board and returns what `unmake` needs to take it back.
     /// The move must be pseudo-legal; it may leave the mover in check (the
     /// caller tests that, then unmakes).
