@@ -57,6 +57,7 @@ Add `target/release/sober-chess` as a UCI engine in
 | `uci`, `isready`, `ucinewgame`, `quit` | Standard handshake |
 | `setoption name Hash value <MB>` | Memory for the transposition table (positions already searched), 1–4096 MB (default 64) |
 | `setoption name Skill Level value <1-20>` | Play weaker on purpose: 1 is the weakest, 20 (default) is full strength. See [Playing strength](#playing-strength) |
+| `setoption name Move Overhead value <ms>` | Time kept in reserve on every move for GUI or network delay, 0–5000 ms (default 30). Raise it if the engine ever loses on time |
 | `setoption name UCI_LimitStrength value true` + `setoption name UCI_Elo value <elo>` | Ask for a rating instead of a level; overrides Skill Level while on |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
