@@ -1,0 +1,96 @@
+# Cloud VM log
+
+What was run on the cloud VM that does SoberChess's long jobs (self-play data,
+tuning, big SPRT matches), and what came out. Newest entries at the bottom.
+
+The machine is called by its SSH alias, `soberchess-vm`. Its address, instance
+ID and account details are deliberately left out: this repo is public.
+
+## The machine
+
+| | |
+|---|---|
+| Provider | Oracle Cloud, trial credit |
+| Shape | VM.Standard.E5.Flex, on-demand, not burstable |
+| CPU | AMD EPYC 9J14 (Zen 4), 8 cores / 16 threads |
+| Memory | 32 GB |
+| Disk | default boot volume (46.6 GB) |
+| OS | Ubuntu 26.04 |
+| Access | SSH as `ubuntu`, with a key used only for this VM |
+
+Chosen over the free ARM shapes because the trial credit pays for real cores,
+and x86 matches the development laptop. The trial allowed at most 13 E5 cores,
+so 8 were taken. Costs roughly $10 a day while running: stop it when idle.
+
+## How code gets there
+
+Copied, not pushed: branches don't have to be on GitHub to be run.
+
+```sh
+tar --exclude=./target --exclude=./lab/target --exclude=./.elo --exclude=./.git \
+    --exclude=./data --exclude='__pycache__' --exclude=./.codetrace -czf - . \
+  | ssh soberchess-vm 'rm -rf SoberChess && mkdir SoberChess && tar -xzf - -C SoberChess'
+ssh soberchess-vm 'SoberChess/scripts/vm-setup.sh'
+```
+
+Long jobs run inside `tmux` on the VM, so they survive a dropped connection.
+
+## Log
+
+### 2026-12-10
+
+**Setup** (`scripts/vm-setup.sh`, from branch `texel`):
+
+- Installed build tools, Rust 1.100.1 (rustup, stable), fastchess alpha 1.8.3
+  (built from source).
+- Built SoberChess. `bench`: 3,965,088 nodes (same as the laptop, so same
+  engine), 2,514,323 nodes/s (the laptop does about 0.7–0.75 M/s).
+- `datagen`, 100 games on 16 threads: about 4,560 positions/s.
+
+**Texel data run:**
+
+```sh
+tmux new-session -d -s datagen \
+  "target/release/sober-chess datagen 25000 data/texel-25k.txt threads=16 seed=20261210 2> data/texel-25k.log"
+```
+
+Started 07:39 UTC. Expected about 1.9 million positions in about 7 minutes.
+
+Finished 07:45 UTC: 25,000 games, **1,832,170 positions**, 118 MB
+(22 MB gzipped), about 4,930 positions/s. Copied to the laptop as
+`data/texel-25k.txt`; SHA-256 `1d8f360f…b8de13` matches on both machines.
+
+**System updates:** `apt-get upgrade` (98 pending, 88 of them security
+updates), then a reboot. Back in under a minute at the same address, no
+restart pending.
+
+**Code copied again, now with `.git`** (2 MB), so `scripts/sprt.sh` can
+build earlier versions on the VM.
+
+**Texel tuning** (16 threads, 3,000 epochs, about 29 s):
+
+```sh
+target/release/sober-chess tune data/texel-25k.txt out=data/weights-texel-25k.rs epochs=3000 threads=16
+```
+
+| | Training error | Validation error |
+|---|---|---|
+| Previous weights (`start=current epochs=0`) | 0.1238 | 0.1225 |
+| Tuned from zero | 0.1193 | **0.1204** |
+
+Scale 172.8 cp; 1,608,874 training and 178,763 validation positions
+(44,533 pawnless ones skipped). Re-run after adding the material
+normalisation (same errors). Committed as `9be49f3`.
+
+**SPRT: tuned weights vs previous** (started 07:51 UTC, in `tmux` session
+`sprt-texel`):
+
+```sh
+CONCURRENCY=8 scripts/sprt.sh HEAD~1      # new 9be49f3 vs base 82260eb, gain [0, 5], 8+0.08
+```
+
+Bench: base 3,965,088 nodes, new 4,291,741.
+
+Note: `texel` was later rebased onto `master` (after PRs #10 and #11), so
+the commits tested here are now `b0604bc` (tuned weights) and `d5c1dda`
+(previous weights), with identical contents.

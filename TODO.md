@@ -46,6 +46,12 @@ clock badly:
   iteration just before `soft` runs out and then runs until `hard` (3× soft).
   Fix: don't start an iteration that probably can't finish. Measure how much
   longer each depth takes than the last, and decide from that.
+  - **Tried (branch `time-management`, 2026-12-10):** predict the next
+    iteration's time from the average node growth and don't start it if it
+    won't finish by `soft`. Overshoot fell from 2.4x to 1.4x of plan, but
+    the SPRT went **−14.5 ± 16.6 Elo after 1,257 games** (LLR −0.97,
+    stopped early): the saved time stays on the clock unused. Next: raise
+    the planned time per move so the saving is spent, then SPRT again.
 - [ ] **Hard limit too generous.** 3× soft lets one move eat a big chunk of
   the clock.
 - [ ] **Assumes 30 moves left (`DEFAULT_MOVES_TO_GO`, a copied folklore
@@ -89,17 +95,22 @@ Fit the hand-written evaluation's numbers to game results. It is also the
 first half of the NNUE work: the same data, loss function and optimiser, with
 no hidden layer.
 
-- [ ] **Data:** self-play generator (`sober-chess datagen`): play games from
+- [x] **Data:** self-play generator (`sober-chess datagen`): play games from
   random openings at a fixed node count, record FEN, search score and final
   result. Skip positions in check and with a capture as best move. Only our
   own games, no outside datasets.
-- [ ] Turn the `const` tables in `eval.rs` into one parameter vector the
+- [x] Turn the `const` tables in `eval.rs` into one parameter vector the
   tuner can change and the engine can embed.
-- [ ] Separate middlegame and endgame tables for knight, bishop, rook and queen.
-- [ ] **Start from neutral values** (flat piece-square tables, simple
+- [x] Separate middlegame and endgame tables for knight, bishop, rook and queen.
+- [x] **Start from neutral values** (flat piece-square tables, simple
   material), so the result owes nothing to the copied tables.
-- [ ] Tuner: minimise `(result − sigmoid(K·eval))²`, with K fitted first.
+- [x] Tuner: minimise `(result − sigmoid(K·eval))²`, with K fitted first.
+  First run: 1.83M positions from 25,000 games; validation error 0.1204
+  vs 0.1225 for the previous weights (see docs/VM-LOG.md).
 - [ ] SPRT: tuned vs current. Tag the results `origin: measured`.
+  Running on the VM (2026-12-10).
+- [ ] More data to smooth rarely-used squares (knight in a corner, etc.),
+  or a penalty that pulls rarely-seen weights towards zero.
 
 ## 4. NNUE
 
