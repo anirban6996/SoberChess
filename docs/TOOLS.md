@@ -208,11 +208,14 @@ because the levels are built on top of the full-strength search.
   pull request:
   - formatting, Clippy, the tests (including the random-mover match) and
     `bench 5`;
-  - and in a second job, the lab's formatting, Clippy and WebAssembly build.
+  - in a second job, the lab's formatting, Clippy and WebAssembly build;
+  - and the tests and bench again on Windows and macOS (not required to merge).
+
+  `master` accepts only pull requests whose `check` and `lab` jobs pass.
 - **Releases** (`.github/workflows/release.yml`) run when a version tag is
   pushed:
-  1. Bump `version` in `Cargo.toml` and commit.
-  2. `git tag v0.2.0 && git push origin v0.2.0`
+  1. Bump `version` in `Cargo.toml` in a pull request, and merge it.
+  2. On the updated `master`: `git tag v0.2.0 && git push origin v0.2.0`
 
   The workflow builds Linux, Windows and macOS binaries and publishes them
   with checksums. The tag must match the `Cargo.toml` version.
