@@ -122,3 +122,17 @@ resume. Summary: `~/queue/overnight.log`; full output: `~/queue/<name>.log`.
 | 4 | `lazy-smp` | `lazy-smp` | `scripts/sprt.sh --nonreg master` | 3 h |
 | 5 | `time-v2` | `time-management` | `scripts/sprt.sh master` | 3 h |
 | 6 | `datagen` | `nnue` | `datagen 300000 data/selfplay-300k.txt threads=16 seed=2` | 3 h |
+
+**Queue 2** (tmux `queue2`, started 10:52 UTC; waits for `overnight` to
+finish). The shared `log`/`run` helpers moved to `~/queue/lib.sh`. Each
+search improvement is stacked on the one before and tested against it,
+then the whole stack against `master`, 2 h limit each:
+
+| Job | Branch | Base |
+|---|---|---|
+| `rfp` | `rfp` (reverse futility pruning) | `lmr` |
+| `aspiration` | `aspiration` | `rfp` |
+| `futility` | `futility` | `aspiration` |
+| `lmp` | `lmp` (late move pruning) | `futility` |
+| `see` | `see` (static exchange evaluation) | `lmp` |
+| `stack` | `see` | `master` |
