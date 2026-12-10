@@ -145,6 +145,7 @@ impl Engine {
                         "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
                     ),
                 );
+                send(&self.out, "option name Clear Hash type button");
                 send(
                     &self.out,
                     format!(
@@ -222,14 +223,13 @@ impl Engine {
     }
 
     fn set_option(&mut self, args: &[&str]) {
-        // setoption name <name> value <value>
-        let name_at = args.iter().position(|&t| t == "name");
-        let value_at = args.iter().position(|&t| t == "value");
-        let (Some(n), Some(v)) = (name_at, value_at) else {
+        // setoption name <name> [value <value>]: buttons have no value.
+        let Some(n) = args.iter().position(|&t| t == "name") else {
             return;
         };
-        let name = args[n + 1..v].join(" ");
-        let value = args[v + 1..].join(" ");
+        let value_at = args.iter().position(|&t| t == "value");
+        let name = args[n + 1..value_at.unwrap_or(args.len())].join(" ");
+        let value = value_at.map_or(String::new(), |v| args[v + 1..].join(" "));
 
         self.stop_search();
         match name.to_ascii_lowercase().as_str() {
@@ -247,6 +247,7 @@ impl Engine {
                     format!("info string error: bad Skill Level '{value}'"),
                 ),
             },
+            "clear hash" => self.searcher().clear_hash(),
             "move overhead" => match value.parse::<u64>() {
                 Ok(ms) => self.move_overhead = ms.min(MAX_MOVE_OVERHEAD_MS),
                 Err(_) => send(
@@ -489,6 +490,21 @@ mod tests {
     fn hash_option() {
         let out = session("setoption name Hash value 8\nisready\n");
         assert_eq!(out, "readyok\n");
+    }
+
+    #[test]
+    fn clear_hash_button() {
+        assert!(session("uci\n").contains("option name Clear Hash type button"));
+        // A button has no value; after a search, clearing must be accepted
+        // silently and the engine must still search.
+        let out = session(
+            "position startpos\ngo depth 3\nisready\nsetoption name Clear Hash\nisready\ngo depth 2\nisready\n",
+        );
+        assert!(
+            !out.contains("unknown option") && !out.contains("error"),
+            "{out}"
+        );
+        assert_eq!(out.matches("bestmove").count(), 2, "{out}");
     }
 
     #[test]
