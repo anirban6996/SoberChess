@@ -194,3 +194,11 @@ from the main VM. `bench` runs at about 0.6M nodes/s on one thread, against
 Started in tmux `datagen`: `sober-chess datagen 20000
 data/micro-20k-seed1000003.txt threads=2 seed=1000003`. The seed differs
 from the main VM's (2), so the openings and games don't repeat.
+
+**22:50 IST (17:20 UTC). Data from the newer search.** New branch
+`datagen-master` (054f6bf) = `master` (with null move and LMR, both passed)
+plus the `datagen` command. The main VM's queued 300k-game run
+(`jobs/datagen`, not started yet) was swapped to this branch, so its
+positions are labelled by the stronger search. Same command, seed 2. The
+laptop's remaining chunks switched too (seeds 3000001-3000005). The micro
+VM and the laptop's first chunk keep the older `nnue`-branch search.
