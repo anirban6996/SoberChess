@@ -82,6 +82,19 @@ const NULL_MOVE_REDUCTION: i32 = 2;
 /// origin: derived — from NULL_MOVE_REDUCTION.
 const NULL_MOVE_MIN_DEPTH: i32 = NULL_MOVE_REDUCTION + 1;
 
+/// Late move reductions: moves this far down the ordered list are searched
+/// shallower first. Moves before it (the hash move, captures, killers and the
+/// best-scoring quiet moves) always get the full depth.
+/// origin: guess. To be tuned by SPRT.
+const LMR_FULL_DEPTH_MOVES: usize = 3;
+/// How many plies shallower a late move is searched at first.
+/// origin: guess — the smallest reduction. To be tuned by SPRT.
+const LMR_REDUCTION: i32 = 1;
+/// Only reduce when the reduced search still has a ply of its own left:
+/// `depth - 1 - LMR_REDUCTION >= 1`.
+/// origin: derived — from LMR_REDUCTION.
+const LMR_MIN_DEPTH: i32 = LMR_REDUCTION + 2;
+
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
 /// Score for delivering mate right now; mate in N plies scores `MATE - N`.
@@ -377,9 +390,32 @@ impl Searcher {
                 lab!(edge(m, scores[i], "full window"));
                 -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
             } else {
-                // Zero-window search: just prove the move is no better than alpha.
-                lab!(edge(m, scores[i], "zero window"));
-                let probe = -self.negamax(&child, depth - 1, -alpha - 1, -alpha, ply + 1);
+                // Late move reduction: a quiet move this late in the ordering
+                // rarely beats alpha, so try it shallower first. Not for
+                // captures, promotions, killers, checks, or when in check.
+                let reduce = depth >= LMR_MIN_DEPTH
+                    && legal_moves > LMR_FULL_DEPTH_MOVES
+                    && !in_check
+                    && !is_tactical(board, m)
+                    && !self.killers[ply].contains(&Some(m))
+                    && !gives_check(&child);
+                let mut probe = alpha + 1;
+                if reduce {
+                    lab!(edge(m, scores[i], "reduced"));
+                    probe = -self.negamax(
+                        &child,
+                        depth - 1 - LMR_REDUCTION,
+                        -alpha - 1,
+                        -alpha,
+                        ply + 1,
+                    );
+                }
+                // Zero-window search: just prove the move is no better than
+                // alpha. Skipped if the reduced search already did.
+                if probe > alpha {
+                    lab!(edge(m, scores[i], "zero window"));
+                    probe = -self.negamax(&child, depth - 1, -alpha - 1, -alpha, ply + 1);
+                }
                 if probe > alpha && probe < beta {
                     lab!(edge(m, scores[i], "re-search"));
                     -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
@@ -600,6 +636,11 @@ fn pick_next(moves: &mut [Move], scores: &mut [i32], index: usize) {
 
 /// Mate scores are stored relative to the node (not the root), so they stay
 /// correct when the same position is reached at a different ply.
+/// Whether the move that led to `child` gives check.
+fn gives_check(child: &Board) -> bool {
+    in_check(child, child.side)
+}
+
 /// Whether `side` has a knight, bishop, rook or queen: with only pawns (and
 /// the king), passing can be better than any move, so null moves are unsafe.
 fn has_pieces(board: &Board, side: Color) -> bool {
