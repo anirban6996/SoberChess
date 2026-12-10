@@ -1,0 +1,242 @@
+//! `sober-chess datagen`: plays games against itself and writes positions
+//! labelled with the search score and the game's result. This is the training
+//! data for Texel tuning and, later, the NNUE. Only our own games, no outside
+//! data (see docs/ORIGINS.md).
+//!
+//! Each line of the output file is one position:
+//!
+//! ```text
+//! <FEN> | <score> | <result>
+//! ```
+//!
+//! `score` is the search score in centipawns and `result` the game's outcome
+//! (1.0 win, 0.5 draw, 0.0 loss), both from White's point of view.
+//!
+//! Games run on several threads at once, each with its own `Searcher`. They
+//! share nothing but a game counter (an atomic) and a channel to the thread
+//! that writes the file, so the compiler can check there's no data race.
+
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Instant;
+
+use crate::board::Board;
+use crate::movegen::{in_check, is_tactical, legal_moves};
+use crate::piece::Color;
+use crate::search::{Searcher, MATE_BOUND};
+use crate::time::Limits;
+use crate::zobrist::split_mix;
+
+// ---------------------------------------------------------------------------
+// Tuning parameters
+// ---------------------------------------------------------------------------
+
+/// Random moves played from the start position before the engine takes over,
+/// so games don't all repeat the same opening.
+/// origin: guess. Too few: games repeat; too many: silly positions.
+const RANDOM_PLIES: usize = 8;
+
+/// A game still going after this many plies is scored as a draw.
+/// origin: guess.
+const MAX_PLIES: usize = 400;
+
+/// Hash table size for each game thread.
+/// origin: guess. Small, since each search is only a few thousand nodes.
+const HASH_MB: usize = 16;
+
+pub struct Settings {
+    pub games: u64,
+    pub out: String,
+    /// Nodes searched per move.
+    pub nodes: u64,
+    pub threads: usize,
+    pub seed: u64,
+}
+
+/// A position from one game, before the game's result is known.
+struct Sample {
+    fen: String,
+    white_score: i32,
+}
+
+pub fn run(settings: &Settings) -> io::Result<()> {
+    let mut out = BufWriter::new(File::create(&settings.out)?);
+    let started = Instant::now();
+    let next_game = Arc::new(AtomicU64::new(0));
+    let (sender, receiver) = mpsc::channel::<Vec<String>>();
+
+    let workers: Vec<_> = (0..settings.threads)
+        .map(|thread_index| {
+            let next_game = Arc::clone(&next_game);
+            let sender = sender.clone();
+            let (games, nodes) = (settings.games, settings.nodes);
+            let mut rng = Rng::new(settings.seed ^ (thread_index as u64 + 1));
+            thread::spawn(move || {
+                let mut searcher = Searcher::new(HASH_MB, Arc::new(AtomicBool::new(false)));
+                // Each game number is handed out once, whichever thread asks first.
+                while next_game.fetch_add(1, Ordering::Relaxed) < games {
+                    let lines = play_game(&mut searcher, &mut rng, nodes);
+                    if sender.send(lines).is_err() {
+                        break; // the writer has gone: nothing left to do
+                    }
+                }
+            })
+        })
+        .collect();
+    // The workers hold their own senders; dropping this one lets the loop
+    // below end once they've all finished.
+    drop(sender);
+
+    let (mut games, mut positions) = (0u64, 0u64);
+    for lines in receiver {
+        for line in &lines {
+            writeln!(out, "{line}")?;
+        }
+        games += 1;
+        positions += lines.len() as u64;
+        if games.is_multiple_of(100) || games == settings.games {
+            let seconds = started.elapsed().as_secs_f64();
+            eprintln!(
+                "{games}/{} games, {positions} positions, {:.0} positions/s",
+                settings.games,
+                positions as f64 / seconds
+            );
+        }
+    }
+    for worker in workers {
+        worker.join().expect("datagen thread panicked");
+    }
+    out.flush()
+}
+
+/// Plays one game and returns its output lines.
+fn play_game(searcher: &mut Searcher, rng: &mut Rng, nodes: u64) -> Vec<String> {
+    let (mut board, mut history) = random_opening(rng);
+    searcher.new_game();
+    let limits = Limits {
+        nodes: Some(nodes),
+        ..Limits::default()
+    };
+
+    let mut samples = Vec::new();
+    let white_result = loop {
+        let moves = legal_moves(&board);
+        if moves.is_empty() {
+            break if !in_check(&board, board.side) {
+                0.5
+            } else if board.side == Color::White {
+                0.0
+            } else {
+                1.0
+            };
+        }
+        let repetitions = history.iter().filter(|&&h| h == board.hash).count();
+        if board.halfmove_clock >= 100
+            || board.is_insufficient_material()
+            || repetitions >= 2
+            || history.len() >= MAX_PLIES
+        {
+            break 0.5;
+        }
+
+        let mut score = 0;
+        let best = searcher
+            .search(&board, &history, &limits, |report| score = report.score)
+            .expect("there are legal moves");
+
+        // Keep only quiet positions with a normal score: the evaluation can't
+        // see a capture or a check coming, and a mate score isn't centipawns.
+        if !in_check(&board, board.side) && !is_tactical(&board, best) && score.abs() < MATE_BOUND {
+            let white_score = if board.side == Color::White {
+                score
+            } else {
+                -score
+            };
+            samples.push(Sample {
+                fen: board.to_fen(),
+                white_score,
+            });
+        }
+        history.push(board.hash);
+        board.make_move(best);
+    };
+
+    samples
+        .into_iter()
+        .map(|s| format!("{} | {} | {:.1}", s.fen, s.white_score, white_result))
+        .collect()
+}
+
+/// Plays `RANDOM_PLIES` random legal moves from the start. Starts over if a
+/// random game ends first.
+fn random_opening(rng: &mut Rng) -> (Board, Vec<u64>) {
+    'retry: loop {
+        let mut board = Board::starting_position();
+        let mut history = Vec::new();
+        for _ in 0..RANDOM_PLIES {
+            let moves = legal_moves(&board);
+            if moves.is_empty() {
+                continue 'retry;
+            }
+            let m = moves[rng.below(moves.len())];
+            history.push(board.hash);
+            board.make_move(m);
+        }
+        if legal_moves(&board).is_empty() {
+            continue 'retry;
+        }
+        return (board, history);
+    }
+}
+
+/// SplitMix64 as a random number generator (see zobrist.rs).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+
+    /// A number in `0..n`. The tiny bias of `%` doesn't matter for picking moves.
+    fn below(&mut self, n: usize) -> usize {
+        let (state, value) = split_mix(self.0);
+        self.0 = state;
+        (value % n as u64) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_lines_are_well_formed() {
+        let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        let mut rng = Rng::new(42);
+        let lines = play_game(&mut searcher, &mut rng, 500);
+        assert!(!lines.is_empty());
+
+        let mut results = Vec::new();
+        for line in &lines {
+            let parts: Vec<&str> = line.split(" | ").collect();
+            assert_eq!(parts.len(), 3, "{line}");
+            let board = Board::from_fen(parts[0]).expect("valid FEN");
+            assert!(!in_check(&board, board.side), "{line}");
+            parts[1].parse::<i32>().expect("score is an integer");
+            results.push(parts[2]);
+        }
+        // Every position of a game carries the same result.
+        assert!(results.iter().all(|r| *r == results[0]));
+        assert!(["1.0", "0.5", "0.0"].contains(&results[0]));
+    }
+
+    #[test]
+    fn openings_differ_by_seed() {
+        let (a, _) = random_opening(&mut Rng::new(1));
+        let (b, _) = random_opening(&mut Rng::new(2));
+        assert_ne!(a.to_fen(), b.to_fen());
+    }
+}
