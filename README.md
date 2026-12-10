@@ -26,10 +26,16 @@ Only level 20 has been measured so far; the others are estimates until
 
 ## Download
 
-Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS
-(universal: Apple Silicon and Intel) are attached to each
+Prebuilt binaries for Linux (x86_64, static), Windows (x86_64), macOS
+(universal: Apple Silicon and Intel) and Android (arm64 and 32-bit ARM, Android
+7.0 or later) are attached to each
 [release](https://github.com/anirban6996/SoberChess/releases), with SHA-256
 checksums.
+
+On Android, with [DroidFish](https://github.com/peterosterlund2/droidfish):
+copy `sober-chess` from the `android-arm64` archive (`android-armv7` on older
+32-bit phones) into the `DroidFish/uci` folder on the phone's storage, then
+pick it under **Manage Chess Engines → Select Chess Engine**.
 
 The macOS binary isn't signed, so Gatekeeper blocks it the first time. Clear
 the quarantine flag once:

@@ -1,4 +1,4 @@
-# Builds Linux, Windows and macOS binaries and publishes a GitHub release
+# Builds Linux, Windows, macOS and Android binaries and publishes a GitHub release
 # whenever a version tag is pushed:
 #
 #   1. bump `version` in Cargo.toml and commit
@@ -53,6 +53,16 @@ jobs:
           - os: macos-latest
             name: macos-universal
             target: universal
+          # Android (DroidFish etc.), built with the runner's NDK for
+          # Android 7.0 (API 24) and later: 64-bit phones, then older 32-bit.
+          - os: ubuntu-latest
+            name: android-arm64
+            target: aarch64-linux-android
+            clang: aarch64-linux-android24-clang
+          - os: ubuntu-latest
+            name: android-armv7
+            target: armv7-linux-androideabi
+            clang: armv7a-linux-androideabi24-clang
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -77,6 +87,11 @@ jobs:
               target/x86_64-apple-darwin/release/sober-chess
           else
             rustup target add "${{ matrix.target }}"
+            if [ -n "${{ matrix.clang }}" ]; then
+              linker="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.clang }}"
+              target_env=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+              export "CARGO_TARGET_${target_env}_LINKER=$linker"
+            fi
             cargo build --release --locked --target "${{ matrix.target }}"
           fi
 
