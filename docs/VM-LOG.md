@@ -103,3 +103,22 @@ the commits tested here are now `b0604bc` (tuned weights) and `d5c1dda`
 ```sh
 CONCURRENCY=8 scripts/sprt.sh master 2>&1 | tee ~/queue/sprt-time-v2.log
 ```
+
+### 2026-12-10: overnight queue
+
+The earlier `queue-time` session is replaced by one queue,
+`~/queue/overnight.sh` (tmux session `overnight`, started 10:04 UTC). Jobs
+run one after another, 8 games at a time (one per physical core), each in
+its own copy of the repo under `~/jobs/<name>` at the branch shown. A job
+over its time limit gets Ctrl-C, which saves fastchess's state for a later
+resume. Summary: `~/queue/overnight.log`; full output: `~/queue/<name>.log`.
+
+| Order | Job | Branch | Command | Limit |
+|---|---|---|---|---|
+| 0 | tuned weights (already running) | `texel` | paused at 12:00 UTC if undecided | — |
+| 1 | `null-move` | `null-move` | `scripts/sprt.sh master` | 2 h |
+| 2 | `lmr` | `lmr` | `scripts/sprt.sh null-move` | 2 h |
+| 3 | `nnue-vs-hce` | `nnue` | `NEW_OPTIONS="option.EvalFile=…/nnue-local-2.bin" scripts/sprt.sh HEAD` | 2 h |
+| 4 | `lazy-smp` | `lazy-smp` | `scripts/sprt.sh --nonreg master` | 3 h |
+| 5 | `time-v2` | `time-management` | `scripts/sprt.sh master` | 3 h |
+| 6 | `datagen` | `nnue` | `datagen 300000 data/selfplay-300k.txt threads=16 seed=2` | 3 h |
