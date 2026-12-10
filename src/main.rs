@@ -10,6 +10,7 @@ mod search;
 mod strength;
 mod time;
 mod tt;
+mod tune;
 mod uci;
 mod zobrist;
 
@@ -33,9 +34,10 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         Some("datagen") => datagen::run(&parse_datagen(&args[1..])),
+        Some("tune") => tune::run(&parse_tune(&args[1..])),
         Some(other) => {
             eprintln!(
-                "unknown command '{other}' (expected nothing, 'uci', 'bench [depth]' or 'datagen ...')"
+                "unknown command '{other}' (expected nothing, 'uci', 'bench [depth]', 'datagen ...' or 'tune ...')"
             );
             std::process::exit(2);
         }
@@ -77,6 +79,52 @@ fn parse_datagen(args: &[String]) -> datagen::Settings {
             "nodes" => settings.nodes = number.max(1),
             "threads" => settings.threads = (number as usize).max(1),
             "seed" => settings.seed = number,
+            _ => fail(&format!("unknown setting '{key}'")),
+        }
+    }
+    settings
+}
+
+const TUNE_USAGE: &str =
+    "usage: sober-chess tune <data-file> [out=src/weights.rs] [epochs=1000] [threads=1] [start=zero|current]";
+
+/// `tune <data-file>`, then optional `key=value` settings.
+fn parse_tune(args: &[String]) -> tune::Settings {
+    let fail = |message: &str| -> ! {
+        eprintln!("{message}\n{TUNE_USAGE}");
+        std::process::exit(2);
+    };
+    let Some(data) = args.first() else {
+        fail("missing the data file");
+    };
+    let mut settings = tune::Settings {
+        data: data.clone(),
+        out: "src/weights.rs".into(),
+        // origin: guess — enough to settle on a million positions; check the error curve.
+        epochs: 1000,
+        threads: 1,
+        start_current: false,
+    };
+    for arg in &args[1..] {
+        let Some((key, value)) = arg.split_once('=') else {
+            fail(&format!("expected key=value, got '{arg}'"));
+        };
+        let number = || {
+            value
+                .parse::<usize>()
+                .unwrap_or_else(|_| fail(&format!("'{key}' must be a number")))
+        };
+        match key {
+            "out" => settings.out = value.into(),
+            "epochs" => settings.epochs = number(),
+            "threads" => settings.threads = number().max(1),
+            "start" => {
+                settings.start_current = match value {
+                    "zero" => false,
+                    "current" => true,
+                    _ => fail("start must be 'zero' or 'current'"),
+                }
+            }
             _ => fail(&format!("unknown setting '{key}'")),
         }
     }
