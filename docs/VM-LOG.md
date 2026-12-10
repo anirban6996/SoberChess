@@ -181,3 +181,16 @@ Stockfish UCI_Elo 2300, 2500 and 2700, 50 game pairs each, 8 games at a
 time, 2 h limit. The job uses `elo.sh` from `nnue` (the clean-tree fix and
 SOBER_OPTIONS). `queue2` was restarted (it was only waiting) so it now
 waits for both `overnight` and `queue-elo`.
+
+## Second VM: `ocivm2` (2026-12-10, 16:04 UTC)
+
+The user created a second instance for data generation. It turned out to be
+Oracle's Always Free micro shape: 2 threads, 1 GB memory, AMD EPYC 7551,
+Ubuntu 26.04 (`ssh ocivm2`; key `~/.ssh/oci_vm2`, loaded by `agent-up.sh`).
+No build tools installed: the `nnue` branch binary (f113d92) was copied over
+from the main VM. `bench` runs at about 0.6M nodes/s on one thread, against
+2.6M on the main VM while it was busy.
+
+Started in tmux `datagen`: `sober-chess datagen 20000
+data/micro-20k-seed1000003.txt threads=2 seed=1000003`. The seed differs
+from the main VM's (2), so the openings and games don't repeat.
