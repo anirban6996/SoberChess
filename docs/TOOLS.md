@@ -218,5 +218,7 @@ because the levels are built on top of the full-strength search.
      `docs/releases/v<version>.md`, in a pull request, and merge it.
   2. On the updated `master`: `git tag -a v0.1.2 -m "SoberChess 0.1.2" && git push origin v0.1.2`
 
-  The workflow builds Linux, Windows, macOS and Android binaries and
-  publishes them with checksums and those notes. The tag must match the `Cargo.toml` version.
+  The workflow builds Linux, Windows and macOS binaries and publishes them
+  with checksums and those notes. To add an Android arm64 build to a
+  release, run `gh workflow run android.yml -f tag=v0.1.2` (or Actions →
+  "Android build" → Run workflow). The tag must match the `Cargo.toml` version.

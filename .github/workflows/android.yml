@@ -1,0 +1,61 @@
+# Adds an Android arm64 binary (for DroidFish and other Android chess apps) to
+# an existing release. Not every release needs one, so it runs only on request:
+#
+#   gh workflow run android.yml -f tag=v0.1.2
+#
+# or Actions -> "Android build" -> Run workflow. It builds the tag with the NDK
+# that GitHub's Ubuntu runners come with (API 24, Android 7.0 and later),
+# uploads sober-chess-<tag>-android-arm64.tar.gz, and adds its line to the
+# release's SHA256SUMS.txt.
+name: Android build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.1.2"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target aarch64-linux-android
+
+      - name: Build
+        run: |
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          cargo build --release --locked --target aarch64-linux-android
+          file target/aarch64-linux-android/release/sober-chess
+
+      - name: Package
+        run: |
+          dir="sober-chess-${{ inputs.tag }}-android-arm64"
+          mkdir "$dir"
+          cp README.md LICENSE target/aarch64-linux-android/release/sober-chess "$dir/"
+          tar czf "$dir.tar.gz" "$dir"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          file="sober-chess-$TAG-android-arm64.tar.gz"
+          gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release download "$TAG" -p SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          grep -v "android-arm64" SHA256SUMS.txt > sums.txt || true
+          sha256sum "$file" >> sums.txt
+          mv sums.txt SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"

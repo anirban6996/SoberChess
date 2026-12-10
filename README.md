@@ -26,16 +26,16 @@ Only level 20 has been measured so far; the others are estimates until
 
 ## Download
 
-Prebuilt binaries for Linux (x86_64, static), Windows (x86_64), macOS
-(universal: Apple Silicon and Intel) and Android (arm64 and 32-bit ARM, Android
-7.0 or later) are attached to each
+Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS
+(universal: Apple Silicon and Intel) are attached to each
 [release](https://github.com/anirban6996/SoberChess/releases), with SHA-256
-checksums.
+checksums. Some releases (v0.1.1 onwards, when asked for) also have an Android
+arm64 build (Android 7.0 or later).
 
 On Android, with [DroidFish](https://github.com/peterosterlund2/droidfish):
-copy `sober-chess` from the `android-arm64` archive (`android-armv7` on older
-32-bit phones) into the `DroidFish/uci` folder on the phone's storage, then
-pick it under **Manage Chess Engines → Select Chess Engine**.
+copy `sober-chess` from the `android-arm64` archive into the `DroidFish/uci`
+folder on the phone's storage, then pick it under **Manage Chess Engines →
+Select Chess Engine**.
 
 The macOS binary isn't signed, so Gatekeeper blocks it the first time. Clear
 the quarantine flag once:
@@ -158,9 +158,10 @@ The suite covers:
   errors, all tests (including the match against a random mover), a short
   bench, and the lab build. The tests also run on Windows and macOS.
 - **Releases** (`.github/workflows/release.yml`) run when a `v*` tag is pushed.
-  They test, build the Linux, Windows, macOS and Android binaries, and publish
+  They test, build the Linux, Windows and macOS binaries, and publish
   a GitHub release with the notes from `docs/releases/v<version>.md` (plus
-  GitHub's list of merged pull requests). To cut one:
+  GitHub's list of merged pull requests). An Android arm64 build is added only
+  on request: `gh workflow run android.yml -f tag=<tag>`. To cut one:
 
   `master` only takes pull requests, so the version bump goes through one:
 
