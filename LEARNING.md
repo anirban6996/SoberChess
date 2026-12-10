@@ -12,7 +12,7 @@ explains the `origin:` tags that say where each tunable number came from.
 It has four parts:
 
 1. [The whole program on one page](#1-the-whole-program-on-one-page): the architecture.
-2. [Three ways to watch it run](#2-three-ways-to-watch-it-run): codetrace, a debugger, tests.
+2. [Two ways to watch it run](#2-two-ways-to-watch-it-run): a debugger, tests.
 3. [Rust for a C programmer](#3-rust-for-a-c-programmer): every idea shown in a real line of this repo.
 4. [Exercises](#4-exercises): small changes that teach something you can measure.
 
@@ -54,73 +54,48 @@ How to read a codebase like this:
   (`moves.rs:25`) and `Searcher` (`search.rs:86`). Functions are just things
   done to them.
 - **Follow one request all the way through.** Pick a single line of input
-  and trace it to the output. That's what the `startup` scenario in codetrace
-  shows you.
+  and trace it to the output. In gdb, a breakpoint on `send` followed by
+  `bt` shows the whole path a line took to get there.
 - **Don't read top to bottom.** Read a function, then jump to what it calls
   only when you need to know what that does.
 
-## 2. Three ways to watch it run
-
-### codetrace: replay a recorded run
-
-[codetrace](https://github.com/anirban6996/codetrace) records the real program in gdb, one line at a time, and
-replays it in the browser. You can step backwards, scrub a timeline, see
-stack frame sizes and watch variables change.
-
-```sh
-~/Dev/codetrace/codetrace record     # uses codetrace.toml in this repo
-~/Dev/codetrace/codetrace view       # http://127.0.0.1:8642
-```
-
-The four scenarios are, in suggested order:
-
-| Scenario | What to look for |
-| --- | --- |
-| `startup` | The architecture above, as it happens. Open *Call map* first. |
-| `fen` | Loops, `match`, and the `?` operator returning early. |
-| `make_move` | A struct changed in place through `&mut self`; XOR on the hash. |
-| `search` | Recursion: the staircase on the timeline. Click each frame in the stack. |
-
-To trace a different scenario, add a `[[scenario]]` to `codetrace.toml`.
+## 2. Two ways to watch it run
 
 ### A debugger: pause the real thing
 
-In Zed, press **F4** (`debugger: start`) and pick a configuration from
-`.zed/debug.json`:
+gdb stops the real program at any line, shows the call stack and the
+variables, and steps from there. `rust-gdb` is gdb with Rust pretty-printers;
+it comes with the Rust toolchain. Use the debug build: in release builds,
+variables are optimised away and lines run out of order. First write the
+engine's input to a file (`target/` is ignored by git):
 
-- Engine: search (go depth 4)
-- Engine: UCI commands
-- Engine: bench 3
-- the same bench under GDB
+```sh
+cargo build
+printf 'position startpos moves e2e4\ngo depth 4\n' > target/search.in
+rust-gdb target/debug/sober-chess
+```
 
-Each one runs `cargo build` first. To set a breakpoint, click left of a line
-number. Right-click the breakpoint to add a condition (such as `ply == 6`), a
-log message or a hit count. Stepping is done from the debug panel's buttons;
-the command palette, under "debugger:", shows their key bindings.
-
-Zed also offers ready-made debug tasks for `main` and for each test.
-
-The two search and UCI configurations send a file to the engine's standard
-input (`.zed/search.in` and `.zed/commands.in`) through CodeLLDB's `stdio`
-option. If the engine just sits waiting for input, that option didn't get
-through: use the gdb steps below with `run < .zed/search.in` instead.
-
-The same in a terminal, with gdb:
+Then, at the `(gdb)` prompt:
 
 ```
-cargo build
-rust-gdb target/debug/sober-chess
 (gdb) break sober_chess::search::Searcher::negamax_node
-(gdb) run < .zed/search.in
+(gdb) run < target/search.in
 (gdb) bt                 # the call stack: count the negamax frames
 (gdb) info locals
 (gdb) p *board           # print the struct a reference points to
 (gdb) info threads       # main thread waiting, search thread working
+(gdb) info frame         # "frame at": where this frame starts
+(gdb) p $sp              # the stack pointer: where it ends
 (gdb) finish             # run until this call returns, show the value
+(gdb) condition 1 ply == 6   # make breakpoint 1 stop only at ply 6
 ```
 
-A useful first breakpoint is `src/uci.rs:269`, where the search thread is
-created. Then run `info threads` before and after you step over it.
+A useful first breakpoint is `start_search` in `src/uci.rs`, where the search
+thread is created. Run `info threads` before and after you step over it.
+
+**Frame sizes.** The stack grows down: `info frame` prints "frame at", the
+top of this function's frame, and `p $sp` prints the stack pointer, its
+bottom. Subtract them for the frame's size in bytes.
 
 ### Tests: ask a precise question
 
@@ -166,7 +141,7 @@ compile time rather than with a lock.
 
 **Why the 64 MB thread stack?** The search recurses up to 128 plies, and each
 `negamax_node` frame is about 1.6 KB in a debug build. You can see the real
-frame sizes in codetrace's stack panel.
+frame sizes with gdb's `info frame` (section 2).
 
 ## 4. Exercises
 
@@ -174,13 +149,15 @@ Each one changes something small and lets you **measure** the effect. Work on
 a branch (`git switch -c exercise-a`), and run `cargo test --release` after
 each change.
 
-**A. `const` versus `static`.** In codetrace, `put_piece` and `remove_piece`
-(called by `make_move`) each have a stack frame of about 6,460 bytes, for
-three lines of code. That's the whole `KEYS` table (6,344 bytes), copied onto
+**A. `const` versus `static`.** In a debug build, `put_piece` and
+`remove_piece` (called by `make_move`) each have a stack frame of about
+6,460 bytes, for three lines of code. Check it: in gdb, `break
+sober_chess::board::Board::put_piece`, `run < target/search.in`, then
+`info frame` and `p $sp`: "frame at" minus `$sp` is the frame size. That's the whole `KEYS` table (6,344 bytes), copied onto
 the stack because `KEYS` is a `const`.
 1. In `zobrist.rs`, change `pub const KEYS` to `pub static KEYS`.
-2. Run `codetrace record make_move`. Each frame drops from about 6,460 bytes
-   to 112.
+2. Rebuild and measure the frame again. Each frame drops from about 6,460
+   bytes to 112.
 3. Compare `cargo build && target/debug/sober-chess bench 3` before and after.
    The debug build gets about 10% faster. Release builds barely change,
    because the optimiser had already removed the copies.
@@ -192,14 +169,15 @@ each) but only hold 0–63.
 2. `Entry` gets smaller too. Measure `bench`. The node count must stay at
    1,281,958, and nodes per second should go up.
 
-**C. Watch the race condition.** The `search` scenario in `codetrace.toml`
-has no `quit`. Add `quit\n` to its `stdin`, record it again, and see the
-search stop almost at once. The main thread read `quit` and set the stop flag
-while gdb held the search thread. Explain why it doesn't happen without a
-debugger (hint: timing).
+**C. Watch the race condition.** Add `quit` as a third line of
+`target/search.in`. Run it in gdb with a breakpoint on `negamax_node`, and
+when it stops, `delete` the breakpoint and `continue`: the search ends almost
+at once. While gdb held the search thread, the main thread read `quit` and
+set the stop flag. Explain why it doesn't happen without a debugger (hint:
+timing).
 
 **D. Find the recursion limit.** Set a breakpoint in `negamax_node` with the
-condition `ply == 6` (right-click the breakpoint in Zed), run
+condition `ply == 6` (`condition 1 ply == 6` in gdb), run
 `go depth 8`, and count the frames in the call stack. Compare their total
 with the 64 MB stack.
 
@@ -212,10 +190,6 @@ against `compute_hash` over thousands of positions.
    `en_passant` is `Some(44)` (e3), and after a reply such as `g8f6` it's
    `None`. Use `crate::movegen::legal_moves` to find the move by its
    `to_string()`.
-
-**F. Trace your own C code.** codetrace's [`examples/c-list`](https://github.com/anirban6996/codetrace/tree/main/examples/c-list) is a linked
-list. Record it and compare its stack frames with Rust's. Then point
-codetrace at something of yours.
 
 ## Also in this repo
 

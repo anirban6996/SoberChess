@@ -77,42 +77,33 @@ Run it after any change to `board.rs` or `movegen.rs`. It needs Stockfish
 
 ## Debugging
 
-**Zed.** Press F4 and pick a configuration from `.zed/debug.json`. Each one
-builds first, and two of them feed `.zed/*.in` files to stdin.
+**gdb in a terminal** (`rust-gdb` adds Rust pretty-printers). Write the
+engine's input to a file first; `target/` is ignored by git:
 
-**gdb in a terminal** (`rust-gdb` adds Rust pretty-printers):
+```sh
+cargo build
+printf 'position startpos moves e2e4\ngo depth 4\n' > target/search.in
+rust-gdb target/debug/sober-chess
+```
 
 ```
-cargo build
-rust-gdb target/debug/sober-chess
 (gdb) break sober_chess::search::Searcher::negamax_node
-(gdb) run < .zed/search.in
+(gdb) run < target/search.in
 (gdb) bt                    # call stack
 (gdb) info locals
 (gdb) p *board              # follow a reference
 (gdb) info threads
 (gdb) thread 1              # switch to the UCI thread
+(gdb) info frame            # "frame at" minus $sp is this frame's size
+(gdb) p $sp
 (gdb) finish                # run to the end of this function
 (gdb) condition 1 ply == 6  # make breakpoint 1 conditional
 ```
 
 Use the debug build: in release builds, variables are optimised away and
-lines run out of order.
-
-## codetrace: replay a recorded run
-
-[codetrace](https://github.com/anirban6996/codetrace) (clone it next to this repo, e.g. `~/Dev/codetrace`) runs the debug build
-under gdb, records every line, the call stack and the locals, and replays
-them in a browser. The scenarios are in `codetrace.toml`.
-
-```sh
-~/Dev/codetrace/codetrace record            # all scenarios (search takes ~1 min)
-~/Dev/codetrace/codetrace record make_move  # just one
-~/Dev/codetrace/codetrace view              # http://127.0.0.1:8642
-```
-
-Record again after changing `src/`: the traces come from whatever the code
-does now.
+lines run out of order. Any editor with a gdb or LLDB debugger can do the
+same: point it at `target/debug/sober-chess` with `target/search.in` as
+standard input.
 
 ## The lab: watch the engine think
 
