@@ -52,8 +52,10 @@ Thumbs.db
 /lab/target/
 /lab/www/sober_lab.wasm
 
-# --- codetrace recordings (~/Dev/codetrace) ---
+# --- Local tools and editor settings, kept out of the repo ---
 /.codetrace/
+/codetrace.toml
+/.zed/
 
 # --- Python ---
 __pycache__/
