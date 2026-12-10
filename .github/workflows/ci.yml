@@ -40,6 +40,7 @@ jobs:
 
       - name: Tests (including the match against a random mover)
         run: cargo test --release --locked -- --include-ignored
+
       - name: Tests in debug mode (board consistency checked at every search node)
         run: cargo test --locked
 
