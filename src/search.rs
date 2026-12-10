@@ -733,7 +733,7 @@ impl Searcher {
             };
         }
         if let Some(victim) = captured_piece(board, m) {
-            let attacker = board.grid[m.from].map_or(PieceType::Pawn, |p| p.kind);
+            let attacker = board.grid[m.from()].map_or(PieceType::Pawn, |p| p.kind);
             let mvv_lva =
                 10 * ORDER_PIECE_VALUE[victim.index()] - ORDER_PIECE_VALUE[attacker.index()];
             // A capture that loses material in the exchange goes last.
@@ -747,7 +747,7 @@ impl Searcher {
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];
         }
-        self.history[m.from][m.to]
+        self.history[m.from()][m.to()]
     }
 
     fn record_quiet_cutoff(&mut self, m: Move, depth: i32, ply: usize) {
@@ -756,7 +756,7 @@ impl Searcher {
             killers[1] = killers[0];
             killers[0] = Some(m);
         }
-        let entry = &mut self.history[m.from][m.to];
+        let entry = &mut self.history[m.from()][m.to()];
         *entry += depth * depth;
         if *entry > HISTORY_LIMIT {
             self.age_history();

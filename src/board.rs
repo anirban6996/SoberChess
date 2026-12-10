@@ -272,8 +272,8 @@ impl Board {
 
     /// Applies a move for the side to move, without checking legality.
     pub fn make_move(&mut self, m: Move) {
-        let actor = self.grid[m.from].expect("make_move: no piece on from-square");
-        let captured = self.grid[m.to];
+        let actor = self.grid[m.from()].expect("make_move: no piece on from-square");
+        let captured = self.grid[m.to()];
 
         // XOR out the state that is about to change.
         self.hash ^= KEYS.castling[self.castling.bits()];
@@ -281,19 +281,19 @@ impl Board {
             self.hash ^= KEYS.en_passant_file[ep % 8];
         }
         if captured.is_some() {
-            self.remove_piece(m.to);
+            self.remove_piece(m.to());
         }
 
         match m.flag {
             MoveFlag::EnPassant => {
                 let victim_square = match actor.color {
-                    Color::White => m.to + 8,
-                    Color::Black => m.to - 8,
+                    Color::White => m.to() + 8,
+                    Color::Black => m.to() - 8,
                 };
                 self.remove_piece(victim_square).expect("en passant victim");
             }
-            MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 3, m.from + 1),
-            MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 4, m.from - 1),
+            MoveFlag::KingsideCastle => self.move_castling_rook(m.from() + 3, m.from() + 1),
+            MoveFlag::QueensideCastle => self.move_castling_rook(m.from() - 4, m.from() - 1),
             _ => {}
         }
 
@@ -301,15 +301,15 @@ impl Board {
             MoveFlag::Promotion(kind) => Piece::new(kind, actor.color),
             _ => actor,
         };
-        self.remove_piece(m.from);
-        self.put_piece(placed, m.to);
+        self.remove_piece(m.from());
+        self.put_piece(placed, m.to());
 
-        self.castling.update_for_square(m.from);
-        self.castling.update_for_square(m.to);
+        self.castling.update_for_square(m.from());
+        self.castling.update_for_square(m.to());
         self.hash ^= KEYS.castling[self.castling.bits()];
 
         self.en_passant = match m.flag {
-            MoveFlag::DoublePawnPush => Some((m.from + m.to) / 2),
+            MoveFlag::DoublePawnPush => Some((m.from() + m.to()) / 2),
             _ => None,
         };
         if let Some(ep) = self.en_passant {
@@ -371,7 +371,7 @@ impl Board {
     pub fn make(&mut self, m: Move) -> Undo {
         let captured = match m.flag {
             MoveFlag::EnPassant => Some(Piece::new(PieceType::Pawn, self.side.opposite())),
-            _ => self.grid[m.to],
+            _ => self.grid[m.to()],
         };
         let undo = Undo {
             captured,
@@ -395,28 +395,28 @@ impl Board {
 
         // The mover goes back; a promoted piece turns back into a pawn.
         let placed = self
-            .remove_piece(m.to)
+            .remove_piece(m.to())
             .expect("unmake: no piece on to-square");
         let actor = match m.flag {
             MoveFlag::Promotion(_) => Piece::new(PieceType::Pawn, self.side),
             _ => placed,
         };
-        self.put_piece(actor, m.from);
+        self.put_piece(actor, m.from());
 
         match m.flag {
             MoveFlag::EnPassant => {
-                // The taken pawn was beside the mover's start, not on `m.to`.
+                // The taken pawn was beside the mover's start, not on `m.to()`.
                 let victim_square = match self.side {
-                    Color::White => m.to + 8,
-                    Color::Black => m.to - 8,
+                    Color::White => m.to() + 8,
+                    Color::Black => m.to() - 8,
                 };
                 self.put_piece(undo.captured.expect("en passant victim"), victim_square);
             }
-            MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 1, m.from + 3),
-            MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 1, m.from - 4),
+            MoveFlag::KingsideCastle => self.move_castling_rook(m.from() + 1, m.from() + 3),
+            MoveFlag::QueensideCastle => self.move_castling_rook(m.from() - 1, m.from() - 4),
             _ => {
                 if let Some(piece) = undo.captured {
-                    self.put_piece(piece, m.to);
+                    self.put_piece(piece, m.to());
                 }
             }
         }

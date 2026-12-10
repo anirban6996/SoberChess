@@ -222,26 +222,26 @@ fn san(board: &Board, m: Move) -> String {
         MoveFlag::KingsideCastle => s.push_str("O-O"),
         MoveFlag::QueensideCastle => s.push_str("O-O-O"),
         _ => {
-            let piece = board.grid[m.from].expect("piece on from-square");
+            let piece = board.grid[m.from()].expect("piece on from-square");
             let capture = captured_piece(board, m).is_some();
             if piece.kind == PieceType::Pawn {
                 if capture {
-                    s.push_str(&square_name(m.from)[..1]);
+                    s.push_str(&square_name(m.from())[..1]);
                 }
             } else {
                 s.push(piece.symbol().to_ascii_uppercase());
                 let rivals: Vec<usize> = legal_moves(board)
                     .into_iter()
                     .filter(|o| {
-                        o.to == m.to && o.from != m.from && board.grid[o.from] == Some(piece)
+                        o.to() == m.to() && o.from() != m.from() && board.grid[o.from()] == Some(piece)
                     })
-                    .map(|o| o.from)
+                    .map(|o| o.from())
                     .collect();
                 if !rivals.is_empty() {
-                    let from = square_name(m.from);
-                    if rivals.iter().all(|&r| r % 8 != m.from % 8) {
+                    let from = square_name(m.from());
+                    if rivals.iter().all(|&r| r % 8 != m.from() % 8) {
                         s.push_str(&from[..1]);
-                    } else if rivals.iter().all(|&r| r / 8 != m.from / 8) {
+                    } else if rivals.iter().all(|&r| r / 8 != m.from() / 8) {
                         s.push_str(&from[1..]);
                     } else {
                         s.push_str(&from);
@@ -251,7 +251,7 @@ fn san(board: &Board, m: Move) -> String {
             if capture {
                 s.push('x');
             }
-            s.push_str(&square_name(m.to));
+            s.push_str(&square_name(m.to()));
             if let MoveFlag::Promotion(kind) = m.flag {
                 s.push('=');
                 s.push(piece::Piece::new(kind, Color::White).symbol());
@@ -279,8 +279,8 @@ fn state_json(g: &Game) -> String {
                 "{{\"uci\":{},\"san\":{},\"from\":{},\"to\":{}}}",
                 q(&m.to_string()),
                 q(&san(b, m)),
-                m.from,
-                m.to
+                m.from(),
+                m.to()
             )
         })
         .collect();
