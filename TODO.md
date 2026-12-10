@@ -153,5 +153,3 @@ first.
   each root move outside the previous best lines.
 - [x] **`Clear Hash`** button: empties the transposition table without a new game.
 - [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.
-- [ ] **`UCI_Chess960`**: Fischer Random. Castling has to work from any
-  rook and king squares, in FEN (Shredder/X-FEN) and in move strings.
