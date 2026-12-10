@@ -1,0 +1,46 @@
+{
+ "id": "20261210-144835-0d6734d",
+ "date": "2026-12-10",
+ "commit": "0d6734d",
+ "dirty": false,
+ "version": "0.1.0",
+ "stockfish_version": "Stockfish 19",
+ "tc": "10+0.1",
+ "hash": 64,
+ "concurrency": 2,
+ "book": "8moves_v3.pgn",
+ "note": "NNUE local-2 (128 hidden, 1.8M positions, 3 epochs)",
+ "sober_options": "option.EvalFile=/home/anirban/Dev/SoberChess/data/nnue-local-2.bin",
+ "rating": 2177,
+ "ci95": 62,
+ "games": 150,
+ "levels": [
+  {
+   "stockfish": 1900,
+   "games": 50,
+   "wins": 34,
+   "draws": 3,
+   "losses": 13,
+   "score": 71.0,
+   "estimate": 2056
+  },
+  {
+   "stockfish": 2100,
+   "games": 50,
+   "wins": 29,
+   "draws": 3,
+   "losses": 18,
+   "score": 61.0,
+   "estimate": 2178
+  },
+  {
+   "stockfish": 2300,
+   "games": 50,
+   "wins": 19,
+   "draws": 7,
+   "losses": 24,
+   "score": 45.0,
+   "estimate": 2265
+  }
+ ]
+}

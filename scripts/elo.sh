@@ -23,6 +23,8 @@
 #   CONCURRENCY  games in parallel (default: number of CPUs)
 #   HASH         hash MB for both engines
 #   NOTE         short text for the history table: what changed in this version
+#   SOBER_OPTIONS  fastchess settings for SoberChess only, space-separated, e.g.
+#                "option.EvalFile=/path/to/net.bin" to rate an NNUE
 #
 # The error bar is roughly ±700/sqrt(games) Elo: 300 games give about ±40.
 
@@ -41,6 +43,7 @@ TC="${TC:-10+0.1}"
 CONCURRENCY="${CONCURRENCY:-$(nproc)}"
 HASH="${HASH:-64}"
 NOTE="${NOTE:-}"
+SOBER_OPTIONS="${SOBER_OPTIONS:-}"
 
 latest_run() {
     ls -1 "$RUNS" 2>/dev/null | sort | tail -n 1
@@ -98,18 +101,20 @@ DIRTY=false
 if [[ -n "${RUN:-}" ]]; then
     DIR="$(run_dir "$RUN")"
 else
-    DIR="$RUNS/$(date +%Y%m%d-%H%M%S)-$COMMIT$([[ $DIRTY == true ]] && echo -dirty)"
+    DIR="$RUNS/$(date +%Y%m%d-%H%M%S)-$COMMIT$([[ $DIRTY == true ]] && echo -dirty || true)"
     mkdir -p "$DIR"
     SF_NAME="$(printf 'uci\nquit\n' | "$SF" | sed -n 's/^id name //p' | head -n 1)"
     VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
     ID="$(basename "$DIR")" DATE="$(date +%Y-%m-%d)" COMMIT="$COMMIT" DIRTY="$DIRTY" VERSION="$VERSION" \
     SF_NAME="$SF_NAME" TC="$TC" HASH="$HASH" CONCURRENCY="$CONCURRENCY" NOTE="$NOTE" \
+    SOBER_OPTIONS="$SOBER_OPTIONS" \
         python3 -c '
 import json, os, sys
 e = os.environ
 json.dump({"id": e["ID"], "date": e["DATE"], "commit": e["COMMIT"], "dirty": e["DIRTY"] == "true",
            "version": e["VERSION"], "stockfish_version": e["SF_NAME"], "tc": e["TC"], "hash": int(e["HASH"]),
-           "concurrency": int(e["CONCURRENCY"]), "book": "8moves_v3.pgn", "note": e["NOTE"]},
+           "concurrency": int(e["CONCURRENCY"]), "book": "8moves_v3.pgn", "note": e["NOTE"],
+           "sober_options": e["SOBER_OPTIONS"]},
           open(sys.argv[1], "w"), indent=1)' "$DIR/run.json"
 fi
 echo "Run: $(basename "$DIR")$([[ $DIRTY == true ]] && echo '  (src/ has uncommitted changes)')"
@@ -119,7 +124,7 @@ for lvl in $LEVELS; do
     echo "=== SoberChess vs Stockfish @ UCI_Elo $lvl: $((ROUNDS * 2)) games, tc $TC ==="
     # fastchess writes a resume file (config.json) into the working directory.
     (cd "$DIR" && fastchess \
-        -engine name=SoberChess cmd="$SOBER" \
+        -engine name=SoberChess cmd="$SOBER" ${SOBER_OPTIONS} \
         -engine name="SF$lvl" cmd="$SF" option.UCI_LimitStrength=true option.UCI_Elo="$lvl" option.Threads=1 \
         -each proto=uci tc="$TC" option.Hash="$HASH" \
         -openings file="$BOOK" format=pgn order=random \
