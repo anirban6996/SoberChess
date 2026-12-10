@@ -172,3 +172,12 @@ queue then started `null-move`.
 |---|---|---|
 | `magic-nps` | Kiwipete depth 13 nodes/s, ray walk vs magic, 3 runs each | 1 h |
 | `magic` | SPRT vs `search-unmake`, gain bounds [0, 5] | 3 h |
+
+**12:23 UTC. Rating of the latest code.** Copied the Stockfish 19 binary
+from the laptop to `~/stockfish` (no download on the VM). New tmux
+`queue-elo` waits for the first overnight queue, then runs `elo.sh` on
+`uci-go` (d7e8388: the whole search stack, make/unmake, magic bitboards):
+Stockfish UCI_Elo 2300, 2500 and 2700, 50 game pairs each, 8 games at a
+time, 2 h limit. The job uses `elo.sh` from `nnue` (the clean-tree fix and
+SOBER_OPTIONS). `queue2` was restarted (it was only waiting) so it now
+waits for both `overnight` and `queue-elo`.
