@@ -83,6 +83,21 @@ SPRT.
   numbers with a search, don't paste published ones.
 - [ ] Shrink `Move` from 24 bytes to 2–4 (LEARNING.md exercise B)
 
+## 2b. Multithreading (Lazy SMP)
+
+For real games on several cores. Tests stay single-threaded: `Threads` is 1
+by default.
+
+- [x] Lockless shared transposition table (XOR check, 16-byte slots).
+- [x] `Threads` UCI option; helpers search the same position, sharing the
+  table; the main thread keeps time and picks the move. Weakened play uses
+  one thread.
+- [ ] SPRT at 1 thread: the smaller entries (3x more per MB) changed bench
+  from 3,965,088 to 3,895,623 nodes. Should not lose (non-regression).
+- [ ] Measure scaling: 4 threads vs 1 at the same time control, on the VM.
+- [ ] Make helpers explore more widely (for example skip some depths), then
+  measure again.
+
 ## 3. Texel tuning
 
 Fit the hand-written evaluation's numbers to game results. It is also the

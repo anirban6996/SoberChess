@@ -9,12 +9,12 @@ this way. For a guided path through the code, start with
 | File | Lines | Owns | Depends on |
 | --- | ---: | --- | --- |
 | `main.rs` | 37 | Command-line entry: UCI mode or `bench` | `uci`, `bench` |
-| `uci.rs` | 408 | Protocol loop, the `Engine` state, the search thread | everything below |
+| `uci.rs` | 619 | Protocol loop, the `Engine` state, the search threads | everything below |
 | `bench.rs` | 51 | Fixed-depth benchmark over 8 positions | `search` |
 | `time.rs` | 150 | Parsing `go`, turning a clock into time limits | `piece` |
 | `search.rs` | 716 | Iterative deepening, PVS, quiescence, move ordering | `movegen`, `eval`, `tt`, `time`, `strength` |
 | `strength.rs` | 149 | Skill levels: node caps and evaluation noise | nothing |
-| `tt.rs` | 87 | Transposition table | `moves` |
+| `tt.rs` | 274 | Transposition table, shared by all search threads without a lock | `moves`, `piece` |
 | `eval.rs` | 439 | Static evaluation and its tuning tables | `board` |
 | `movegen.rs` | 389 | Move generation, attack detection, legality, perft | `board`, `bitboard` |
 | `board.rs` | 412 | Board state, FEN, `make_move`, hashing | `piece`, `moves`, `zobrist`, `bitboard` |
@@ -140,13 +140,18 @@ makes `bench` node counts reproducible.
 > really do copy it onto the stack. A `static` would hold one copy. See
 > exercise A in LEARNING.md.
 
-The **transposition table** is `Vec<Option<Entry>>` with a power-of-two
-length, indexed by `hash & (len - 1)`. Each `Entry` (48 bytes) stores:
-- the full key, to detect collisions;
-- the best move;
-- the score;
-- the depth searched;
+The **transposition table** is an array of 16-byte slots with a power-of-two
+length, indexed by `hash & (len - 1)`. Each entry stores:
+- the best move, packed into 16 bits (from, to, and the kind of move);
+- the score (16 bits) and the depth searched (8 bits);
 - a bound type: exact, lower or upper.
+
+All of that fits in one `u64`, `data`. The slot's other `u64`, `check`, holds
+`key ^ data`. Every search thread shares the table without a lock: a reader
+accepts a slot only if `check ^ data` gives back its key, so a slot that
+another thread was halfway through writing just reads as empty. That's the
+"lockless hashing" trick of Hyatt and Mann, done with `AtomicU64` and
+`Relaxed` loads and stores, so it stays safe Rust.
 
 The replacement scheme is *always replace*, except that an existing best move
 is kept when the new result has none. Its size comes from the UCI `Hash`
@@ -246,17 +251,29 @@ kept back for latency. `movetime` uses its value for both limits. `depth`,
 
 ## Concurrency (`uci.rs`)
 
-Two threads:
+Two threads, plus helpers when the `Threads` option is above 1:
 
 | Thread | Runs | Owns |
 | --- | --- | --- |
 | main | `run()`: reads stdin, `Engine::handle` per line | `Engine`, `Position` |
-| search | `Searcher::search`, then prints `bestmove` | the `Searcher`, while searching |
+| search | `Searcher::search`, then prints `bestmove` | the searchers, while searching |
+| search helpers | `Searcher::search` with no limits, until told to stop | one helper searcher each |
 
-- **Handing over the searcher.** `Engine.searcher` is an
-  `Option<Searcher>`. `start_search` moves it out (`take()`) into the
-  thread's closure, and the thread returns it from `join()` when it ends.
-  Only one thread can own the searcher, so it needs no lock.
+- **Handing over the searchers.** `Engine.searchers` is an
+  `Option<Vec<Searcher>>`. `start_search` moves it out (`take()`) into the
+  search thread's closure, and the thread returns it from `join()` when it
+  ends. Only one thread can own them, so they need no lock.
+- **Lazy SMP.** With `Threads` above 1, the search thread starts the helpers
+  as *scoped* threads (`thread::scope`), so they can borrow the board and
+  their own searcher without `Arc`. Every helper searches the same position;
+  all of them share the transposition table (an `Arc`), and that is their
+  only cooperation: what one thread stores, the others find and skip. The
+  main searcher keeps the clock, prints `info`, and picks the move; when it
+  finishes it sets the stop flag, and the scope waits for the helpers before
+  `bestmove` is printed. Helpers add their nodes to a shared `AtomicU64`, so
+  `info nodes` and `nps` count every thread. Weakened play (`Skill Level`,
+  `UCI_LimitStrength`) always uses one thread: the levels are calibrated on
+  one. Tests, `bench` and SPRT matches use the default, 1.
 - **Stopping.** `stop: Arc<AtomicBool>` is shared by both threads. The main
   thread sets it on `stop`, `quit` or a new command. The search reads it
   every 2,048 nodes. `Relaxed` ordering is enough: the flag carries no other
@@ -318,9 +335,11 @@ These are known, not bugs; each one is a good project:
 - **No pruning beyond α-β.** There's no null-move pruning, late move
   reductions, futility pruning or aspiration windows. These are the biggest
   strength gains available.
-- **One search thread.**
-- **`Move` is 24 bytes and `Entry` is 48.** Both could be much smaller,
-  which would fit more TT entries into each megabyte.
+- **Helpers don't vary their work.** All threads search the same depths in
+  the same order; they differ only through timing and the shared table.
+  Many engines make helpers skip some depths so they explore more widely.
+- **`Move` is 24 bytes.** The table packs it into 16 bits, but everywhere
+  else it's still three fields.
 - **The TT always replaces.** A depth-preferred or bucketed scheme keeps
   valuable entries longer.
 - **The evaluation is hand-tuned.** It has no king safety or mobility, and

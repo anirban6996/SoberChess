@@ -7,7 +7,7 @@
 
 use std::fmt::Display;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -23,6 +23,11 @@ const ENGINE_AUTHOR: &str = "Anirban Bose";
 
 const DEFAULT_HASH_MB: usize = 64;
 const MAX_HASH_MB: usize = 4096;
+/// Search threads (Lazy SMP). The default is 1, so tests and matches measure
+/// one thread unless a GUI asks for more.
+const DEFAULT_THREADS: usize = 1;
+/// origin: guess — a sanity cap; far more than any machine we test on.
+const MAX_THREADS: usize = 256;
 const SEARCH_THREAD_STACK: usize = 64 * 1024 * 1024;
 
 /// Where UCI output goes: stdout in real use, a buffer in tests. Shared with the
@@ -82,9 +87,13 @@ impl Position {
 
 struct Engine {
     position: Position,
-    /// `None` while a search thread has it.
-    searcher: Option<Searcher>,
-    worker: Option<JoinHandle<Searcher>>,
+    /// One searcher per search thread, all sharing one transposition table.
+    /// Index 0 is the main thread: it reports, keeps time and picks the move;
+    /// the others are helpers (Lazy SMP). `None` while a search has them.
+    searchers: Option<Vec<Searcher>>,
+    worker: Option<JoinHandle<Vec<Searcher>>>,
+    /// Helper threads add the nodes they search here, so `info` shows the total.
+    helper_nodes: Arc<AtomicU64>,
     worker_is_infinite: bool,
     stop: Arc<AtomicBool>,
     out: Output,
@@ -98,10 +107,14 @@ struct Engine {
 impl Engine {
     fn new(out: Output) -> Engine {
         let stop = Arc::new(AtomicBool::new(false));
+        let helper_nodes = Arc::new(AtomicU64::new(0));
+        let mut main = Searcher::new(DEFAULT_HASH_MB, stop.clone());
+        main.join_group(Arc::clone(&helper_nodes), false);
         Engine {
             position: Position::start(),
-            searcher: Some(Searcher::new(DEFAULT_HASH_MB, stop.clone())),
+            searchers: Some(vec![main]),
             worker: None,
+            helper_nodes,
             worker_is_infinite: false,
             stop,
             out,
@@ -153,13 +166,24 @@ impl Engine {
                         "option name UCI_Elo type spin default {MAX_ELO} min {MIN_ELO} max {MAX_ELO}"
                     ),
                 );
+                send(
+                    &self.out,
+                    format!(
+                        "option name Threads type spin default {DEFAULT_THREADS} min 1 max {MAX_THREADS}"
+                    ),
+                );
                 send(&self.out, "uciok");
             }
             "isready" => send(&self.out, "readyok"),
             "setoption" => self.set_option(args),
             "ucinewgame" => {
                 self.stop_search();
-                self.searcher().new_game();
+                // The table is shared: clear it once, through the main thread.
+                let searchers = self.searchers();
+                searchers[0].new_game();
+                for helper in &mut searchers[1..] {
+                    helper.forget_game();
+                }
                 self.position = Position::start();
             }
             "position" => {
@@ -208,8 +232,48 @@ impl Engine {
         }
     }
 
+    fn searchers(&mut self) -> &mut Vec<Searcher> {
+        self.searchers.as_mut().expect("no search running")
+    }
+
+    /// The main search thread's searcher.
     fn searcher(&mut self) -> &mut Searcher {
-        self.searcher.as_mut().expect("no search running")
+        &mut self.searchers()[0]
+    }
+
+    /// Adds or removes helper searchers so there are `threads` in all, each
+    /// sharing the main searcher's table.
+    fn set_threads(&mut self, threads: usize) {
+        let stop = Arc::clone(&self.stop);
+        let helper_nodes = Arc::clone(&self.helper_nodes);
+        let searchers = self.searchers();
+        searchers.truncate(threads.max(1));
+        while searchers.len() < threads {
+            let mut helper = Searcher::with_table(searchers[0].table(), Arc::clone(&stop));
+            helper.join_group(Arc::clone(&helper_nodes), true);
+            searchers.push(helper);
+        }
+    }
+
+    /// A new table of `megabytes`, shared by every searcher.
+    fn set_hash(&mut self, megabytes: usize) {
+        let searchers = self.searchers();
+        searchers[0].set_hash_size(megabytes);
+        let table = searchers[0].table();
+        for helper in &mut searchers[1..] {
+            helper.set_table(Arc::clone(&table));
+        }
+    }
+
+    /// Weakened play uses one thread: the strength levels are calibrated on
+    /// one, and more threads would make every level stronger.
+    fn search_threads(&mut self) -> usize {
+        let limited = self.limit_strength || self.skill_level < MAX_LEVEL;
+        if limited {
+            1
+        } else {
+            self.searchers().len()
+        }
     }
 
     fn set_option(&mut self, args: &[&str]) {
@@ -225,8 +289,15 @@ impl Engine {
         self.stop_search();
         match name.to_ascii_lowercase().as_str() {
             "hash" => match value.parse::<usize>() {
-                Ok(mb) => self.searcher().set_hash_size(mb.clamp(1, MAX_HASH_MB)),
+                Ok(mb) => self.set_hash(mb.clamp(1, MAX_HASH_MB)),
                 Err(_) => send(&self.out, format!("info string error: bad Hash '{value}'")),
+            },
+            "threads" => match value.parse::<usize>() {
+                Ok(n) => self.set_threads(n.clamp(1, MAX_THREADS)),
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad Threads '{value}'"),
+                ),
             },
             "skill level" => match value.parse::<u32>() {
                 Ok(level) => {
@@ -257,24 +328,51 @@ impl Engine {
     }
 
     fn start_search(&mut self, limits: Limits) {
-        let mut searcher = self.searcher.take().expect("no search running");
+        let threads = self.search_threads();
+        let mut searchers = self.searchers.take().expect("no search running");
         let board = self.position.board.clone();
         let history = self.position.history.clone();
         let out = self.out.clone();
+        let stop = Arc::clone(&self.stop);
         self.stop.store(false, Ordering::Relaxed);
+        self.helper_nodes.store(0, Ordering::Relaxed);
         self.worker_is_infinite = limits.infinite;
 
         let worker = thread::Builder::new()
             .name("search".into())
             .stack_size(SEARCH_THREAD_STACK)
             .spawn(move || {
-                let best = searcher.search(&board, &history, &limits, |r| send(&out, info_line(r)));
+                let (main, helpers) = searchers.split_first_mut().expect("a main searcher");
+                // Lazy SMP: helpers search the same position with no limits,
+                // sharing the transposition table, until the main thread is
+                // done. Scoped threads may borrow `board`, `history` and the
+                // helpers: the scope waits for all of them before it ends.
+                let best = thread::scope(|scope| {
+                    for helper in helpers.iter_mut().take(threads - 1) {
+                        let (board, history) = (&board, &history);
+                        thread::Builder::new()
+                            .name("search helper".into())
+                            .stack_size(SEARCH_THREAD_STACK)
+                            .spawn_scoped(scope, move || {
+                                let unlimited = Limits {
+                                    infinite: true,
+                                    ..Limits::default()
+                                };
+                                helper.search(board, history, &unlimited, |_| {});
+                            })
+                            .expect("failed to spawn search helper");
+                    }
+                    let best = main.search(&board, &history, &limits, |r| send(&out, info_line(r)));
+                    // The main thread decides: stop the helpers.
+                    stop.store(true, Ordering::Relaxed);
+                    best
+                });
                 match best {
                     Some(m) => send(&out, format!("bestmove {m}")),
                     // Checkmated or stalemated: UCI's null move.
                     None => send(&out, "bestmove 0000"),
                 }
-                searcher
+                searchers
             })
             .expect("failed to spawn search thread");
         self.worker = Some(worker);
@@ -289,7 +387,7 @@ impl Engine {
 
     fn join_worker(&mut self) {
         if let Some(worker) = self.worker.take() {
-            self.searcher = Some(worker.join().expect("search thread panicked"));
+            self.searchers = Some(worker.join().expect("search thread panicked"));
             self.worker_is_infinite = false;
         }
     }
@@ -421,6 +519,34 @@ mod tests {
     fn checkmated_side_returns_null_move() {
         let out = session("position startpos moves f2f3 e7e5 g2g4 d8h4\ngo depth 3\n");
         assert_eq!(bestmove(&out), "0000");
+    }
+
+    #[test]
+    fn several_threads_search_stop_and_reconfigure() {
+        let out = session(
+            "setoption name Threads value 3\n\
+             position startpos\n\
+             go depth 5\n\
+             isready\n\
+             go infinite\n\
+             isready\n\
+             stop\n\
+             setoption name Hash value 8\n\
+             ucinewgame\n\
+             position startpos moves e2e4\n\
+             go depth 4\n\
+             isready\n\
+             setoption name Threads value 1\n\
+             go depth 4\n",
+        );
+        assert_eq!(out.matches("bestmove").count(), 4, "{out}");
+        assert!(!out.contains("bestmove 0000"), "{out}");
+    }
+
+    #[test]
+    fn uci_lists_threads_option() {
+        let out = session("uci\n");
+        assert!(out.contains("option name Threads type spin default 1 min 1 max"));
     }
 
     #[test]
