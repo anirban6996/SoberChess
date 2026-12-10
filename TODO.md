@@ -83,6 +83,9 @@ SPRT.
   - [ ] Pins and checkers, so most moves need no legality test
 - [ ] Magic bitboards for sliders instead of ray loops. Find our own magic
   numbers with a search, don't paste published ones.
+- [ ] Set-wise pawn moves: all pushes and captures with a few shifts of the
+  pawn bitboard, then loop over target squares only (now one pawn at a
+  time). Perft must stay identical. A good exercise to write by hand.
 - [ ] Shrink `Move` from 24 bytes to 2–4 (LEARNING.md exercise B)
 
 ## 3. Texel tuning
