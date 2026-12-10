@@ -98,7 +98,8 @@ pub fn run(settings: &Settings) -> io::Result<()> {
         return Err(io::Error::other("not enough positions"));
     }
 
-    let scale = fit_scale(&train);
+    let samples: Vec<(f64, f64)> = train.iter().map(|e| (e.score, e.result)).collect();
+    let scale = fit_scale(&samples);
     eprintln!("scale: {scale:.1} centipawns (fitted to our search scores)");
 
     // Weights as floats while tuning: [mg, eg] per weight.
@@ -334,11 +335,12 @@ fn gradient(entries: &[Entry], weights: &[[f64; 2]], scale: f64, threads: usize)
 /// search on the error, which has one minimum in `scale`.
 /// origin: derived — the bounds only need to bracket any sensible scale
 /// (1 to 10,000 centipawns); the answer comes from the data.
-fn fit_scale(entries: &[Entry]) -> f64 {
+/// `samples` are (search score, result) pairs, both from White's side.
+pub fn fit_scale(samples: &[(f64, f64)]) -> f64 {
     let err = |scale: f64| {
-        entries
+        samples
             .iter()
-            .map(|e| (e.result - sigmoid(e.score, scale)).powi(2))
+            .map(|&(score, result)| (result - sigmoid(score, scale)).powi(2))
             .sum::<f64>()
     };
     // Searched on log(scale), since it could be anywhere from 1 to 10,000.

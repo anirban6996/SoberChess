@@ -25,6 +25,8 @@ mod eval;
 mod movegen;
 #[path = "../../src/moves.rs"]
 mod moves;
+#[path = "../../src/nnue.rs"]
+mod nnue;
 #[path = "../../src/piece.rs"]
 mod piece;
 #[path = "../../src/search.rs"]

@@ -5,6 +5,8 @@ mod datagen;
 mod eval;
 mod movegen;
 mod moves;
+mod nnue;
+mod nnue_train;
 mod piece;
 mod search;
 mod strength;
@@ -35,9 +37,10 @@ fn main() -> io::Result<()> {
         }
         Some("datagen") => datagen::run(&parse_datagen(&args[1..])),
         Some("tune") => tune::run(&parse_tune(&args[1..])),
+        Some("nnue-train") => nnue_train::run(&parse_nnue_train(&args[1..])),
         Some(other) => {
             eprintln!(
-                "unknown command '{other}' (expected nothing, 'uci', 'bench [depth]', 'datagen ...' or 'tune ...')"
+                "unknown command '{other}' (expected nothing, 'uci', 'bench [depth]', 'datagen ...', 'tune ...' or 'nnue-train ...')"
             );
             std::process::exit(2);
         }
@@ -125,6 +128,52 @@ fn parse_tune(args: &[String]) -> tune::Settings {
                     _ => fail("start must be 'zero' or 'current'"),
                 }
             }
+            _ => fail(&format!("unknown setting '{key}'")),
+        }
+    }
+    settings
+}
+
+const NNUE_TRAIN_USAGE: &str = "usage: sober-chess nnue-train <data-file> [out=data/nnue.bin] \
+[hidden=128] [epochs=10] [batch=16384] [lr=0.001] [result-weight=0.5] [threads=1] [seed=1]";
+
+/// `nnue-train <data-file>`, then optional `key=value` settings.
+fn parse_nnue_train(args: &[String]) -> nnue_train::Settings {
+    let fail = |message: &str| -> ! {
+        eprintln!("{message}\n{NNUE_TRAIN_USAGE}");
+        std::process::exit(2);
+    };
+    let Some(data) = args.first() else {
+        fail("missing the data file");
+    };
+    let mut settings = nnue_train::Settings::new(data.clone());
+    for arg in &args[1..] {
+        let Some((key, value)) = arg.split_once('=') else {
+            fail(&format!("expected key=value, got '{arg}'"));
+        };
+        let number = || {
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| fail(&format!("'{key}' must be a positive whole number")))
+        };
+        let fraction = || {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite() && *x >= 0.0)
+                .unwrap_or_else(|| fail(&format!("'{key}' must be a number")))
+        };
+        match key {
+            "out" => settings.out = value.into(),
+            "hidden" => settings.hidden = number(),
+            "epochs" => settings.epochs = number(),
+            "batch" => settings.batch = number(),
+            "lr" => settings.learning_rate = fraction(),
+            "result-weight" => settings.result_weight = fraction().min(1.0),
+            "threads" => settings.threads = number(),
+            "seed" => settings.seed = number() as u64,
             _ => fail(&format!("unknown setting '{key}'")),
         }
     }

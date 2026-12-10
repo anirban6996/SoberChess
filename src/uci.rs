@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use crate::board::Board;
 use crate::eval::evaluate;
 use crate::movegen::{legal_moves, perft, try_move};
+use crate::nnue::Network;
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
 use crate::time::Limits;
@@ -93,6 +94,8 @@ struct Engine {
     skill_level: u32,
     limit_strength: bool,
     elo: u32,
+    /// The loaded NNUE (`EvalFile`), or `None` for the hand-written evaluation.
+    network: Option<Arc<Network>>,
 }
 
 impl Engine {
@@ -108,6 +111,7 @@ impl Engine {
             skill_level: MAX_LEVEL,
             limit_strength: false,
             elo: MAX_ELO,
+            network: None,
         }
     }
 
@@ -153,6 +157,12 @@ impl Engine {
                         "option name UCI_Elo type spin default {MAX_ELO} min {MIN_ELO} max {MAX_ELO}"
                     ),
                 );
+                // Empty: the hand-written evaluation. A path: an NNUE file
+                // made by `sober-chess nnue-train`.
+                send(
+                    &self.out,
+                    "option name EvalFile type string default <empty>",
+                );
                 send(&self.out, "uciok");
             }
             "isready" => send(&self.out, "readyok"),
@@ -190,8 +200,13 @@ impl Engine {
                 send(&self.out, format!("Hash: {:016x}", board.hash));
             }
             "eval" => {
-                let score = evaluate(&self.position.board);
+                let board = &self.position.board;
+                let score = evaluate(board);
                 send(&self.out, format!("Static eval (side to move): {score} cp"));
+                if let Some(net) = &self.network {
+                    let nnue = net.evaluate_board(board);
+                    send(&self.out, format!("NNUE eval (side to move): {nnue} cp"));
+                }
             }
             other => send(&self.out, format!("info string unknown command: {other}")),
         }
@@ -241,6 +256,30 @@ impl Engine {
             "uci_limitstrength" => {
                 self.limit_strength = value.eq_ignore_ascii_case("true");
                 self.apply_strength();
+            }
+            "evalfile" => {
+                let network = match value.trim() {
+                    "" | "<empty>" => None,
+                    path => match Network::load(path) {
+                        Ok(net) => {
+                            let hidden = net.hidden;
+                            send(
+                                &self.out,
+                                format!("info string NNUE loaded: {path}, {hidden} hidden"),
+                            );
+                            Some(Arc::new(net))
+                        }
+                        Err(e) => {
+                            send(
+                                &self.out,
+                                format!("info string error: {e}; keeping the current evaluation"),
+                            );
+                            return;
+                        }
+                    },
+                };
+                self.searcher().set_network(network.clone());
+                self.network = network;
             }
             "uci_elo" => match value.parse::<u32>() {
                 Ok(elo) => {
@@ -421,6 +460,24 @@ mod tests {
     fn checkmated_side_returns_null_move() {
         let out = session("position startpos moves f2f3 e7e5 g2g4 d8h4\ngo depth 3\n");
         assert_eq!(bestmove(&out), "0000");
+    }
+
+    #[test]
+    fn eval_file_loads_a_network_and_searches_with_it() {
+        let net = crate::nnue::tests::random_network(16, 9);
+        let path = std::env::temp_dir().join(format!("sober-test-{}.nnue", std::process::id()));
+        std::fs::write(&path, net.to_bytes()).unwrap();
+        let out = session(&format!(
+            "setoption name EvalFile value {}\nposition startpos\neval\ngo depth 4\n",
+            path.display()
+        ));
+        std::fs::remove_file(&path).ok();
+        assert!(out.contains("NNUE loaded"), "{out}");
+        assert!(out.contains("NNUE eval (side to move)"), "{out}");
+        assert_ne!(bestmove(&out), "0000");
+
+        let bad = session("setoption name EvalFile value /no/such/file\n");
+        assert!(bad.contains("info string error"), "{bad}");
     }
 
     #[test]

@@ -122,18 +122,24 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
 
 - [ ] **Data:** the Texel generator, scaled up to 10–50 million positions
   (hours of CPU).
-- [ ] **Network:** start simple, `768 → 128 → 1` (12 piece types × 64
-  squares, one accumulator per side to move: "perspective" net), clipped
-  ReLU, output scaled to centipawns. Sizes are a starting guess.
-- [ ] **Trainer:** extend the Texel trainer: sparse input, Adam, target = mix
-  of game result and search score, run on 4 threads. Save weights quantised
-  to `i16`/`i8`; derive the scales from those ranges and write the working
-  down.
-- [ ] **Inference in the engine:** accumulators updated in `put_piece` and
-  `remove_piece` (add or subtract one column of weights), evaluate = one
-  dot product. Embed the network with `include_bytes!`.
-- [ ] **Keep both evaluations**, switchable with a UCI option, so the
-  hand-written one remains for learning and comparison.
+- [x] **Network** (`src/nnue.rs`): `768 → H → 1` per point of view
+  ("perspective"), clipped ReLU, output in centipawns for the side to move.
+  `H` defaults to 128 (a guess).
+- [x] **Trainer** (`sober-chess nnue-train`, `src/nnue_train.rs`): random
+  start, Adam on shuffled mini-batches, target = mix of game result and
+  search score, threads. Quantised to `i16`; both scales derived from the
+  `i16` range and the trained weights. Checked: gradient vs numerical,
+  quantised vs float (0.5 cp mean difference on a first small net).
+- [x] **Inference in the engine:** accumulators per ply, updated from the
+  parent by the squares that changed; tested equal to a full refresh over
+  random games. `EvalFile` UCI option; empty = the hand-written evaluation.
+- [ ] **Embed** the network with `include_bytes!` once one beats the
+  hand-written evaluation, and release nets like the data (`nets-*`).
+- [ ] **Null move** (on the `null-move` branch) must copy the accumulators
+  to the next ply when both land together.
+- [ ] A first small net (32 hidden, 270k positions, 3 epochs) scored a queen
+  up as +28 cp: self-play rarely has such positions. Needs far more data,
+  more epochs, and maybe positions with odd material.
 - [ ] **Test:** SPRT against the tuned hand-written evaluation, **at a time
   control** (not fixed nodes: the net is slower per node). A first small net
   may lose. Then iterate: more data, data from the NNUE engine itself, a

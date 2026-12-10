@@ -25,6 +25,7 @@ use crate::movegen::{
     captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, try_move,
 };
 use crate::moves::{Move, MoveFlag};
+use crate::nnue::Network;
 use crate::piece::PieceType;
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
@@ -105,6 +106,11 @@ pub struct Searcher {
     seldepth: usize,
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
+    /// The NNUE evaluation, if one is loaded; otherwise the hand-written one.
+    nnue: Option<Arc<Network>>,
+    /// NNUE accumulators, one pair per ply (`2 * hidden` values each): ply
+    /// `p`'s are updated from ply `p - 1`'s as moves are made.
+    accumulators: Vec<i16>,
     stopped: bool,
     start: Instant,
     budget: TimeBudget,
@@ -126,6 +132,8 @@ impl Searcher {
             nodes: 0,
             seldepth: 0,
             stop_signal,
+            nnue: None,
+            accumulators: Vec::new(),
             stopped: false,
             start: Instant::now(),
             budget: TimeBudget::UNLIMITED,
@@ -141,8 +149,34 @@ impl Searcher {
 
     /// The static evaluation, plus the strength handicap's noise (zero at full
     /// strength).
-    fn evaluate(&self, board: &Board) -> i32 {
-        evaluate(board) + self.strength.noise(board.hash, self.noise_seed)
+    fn evaluate(&self, board: &Board, ply: usize) -> i32 {
+        let score = match &self.nnue {
+            Some(net) => {
+                let width = 2 * net.hidden;
+                net.evaluate(&self.accumulators[ply * width..][..width], board.side)
+            }
+            None => evaluate(board),
+        };
+        score + self.strength.noise(board.hash, self.noise_seed)
+    }
+
+    /// Uses `net` as the evaluation, or the hand-written one with `None`.
+    pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        self.accumulators = match &net {
+            Some(n) => vec![0; (MAX_PLY + 1) * 2 * n.hidden],
+            None => Vec::new(),
+        };
+        self.nnue = net;
+    }
+
+    /// Ply `ply + 1`'s accumulators, from ply `ply`'s and the move between
+    /// `parent` and `child`. Does nothing without a network.
+    fn update_accumulators(&mut self, parent: &Board, child: &Board, ply: usize) {
+        if let Some(net) = &self.nnue {
+            let width = 2 * net.hidden;
+            let (before, after) = self.accumulators.split_at_mut((ply + 1) * width);
+            net.update(parent, &before[ply * width..], child, &mut after[..width]);
+        }
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
@@ -181,6 +215,9 @@ impl Searcher {
         self.age_history();
         self.path.clear();
         self.path.extend_from_slice(game_history);
+        if let Some(net) = &self.nnue {
+            net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
+        }
 
         let root_moves = legal_moves(board);
         let mut best_move = *root_moves.first()?;
@@ -275,7 +312,7 @@ impl Searcher {
             }
         }
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -317,6 +354,7 @@ impl Searcher {
             let Some(child) = try_move(board, m) else {
                 continue;
             };
+            self.update_accumulators(board, &child, ply);
             legal_moves += 1;
 
             self.path.push(board.hash);
@@ -394,7 +432,7 @@ impl Searcher {
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -402,7 +440,7 @@ impl Searcher {
             -MATE + ply as i32
         } else {
             // "Stand pat": the side to move can usually decline to capture.
-            let stand_pat = self.evaluate(board);
+            let stand_pat = self.evaluate(board, ply);
             if stand_pat >= beta {
                 lab!(note("stand pat"));
                 return stand_pat;
@@ -425,6 +463,7 @@ impl Searcher {
             let Some(child) = try_move(board, moves[i]) else {
                 continue;
             };
+            self.update_accumulators(board, &child, ply);
             lab!(edge(moves[i], scores[i], "capture"));
             let score = -self.quiescence(&child, -beta, -alpha, ply + 1);
             if self.stopped {
