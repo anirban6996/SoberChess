@@ -97,6 +97,13 @@ const FUTILITY_MARGIN: i32 = 150;
 /// origin: guess. To be tuned by SPRT.
 const FUTILITY_MAX_DEPTH: i32 = 3;
 
+/// Late move pruning: at depth `d`, after `d × LMP_QUIETS_PER_DEPTH` quiet
+/// moves have been tried, the remaining quiet moves are skipped.
+/// origin: guess — linear in depth. To be tuned by SPRT.
+const LMP_QUIETS_PER_DEPTH: usize = 6;
+/// origin: guess. To be tuned by SPRT.
+const LMP_MAX_DEPTH: i32 = 3;
+
 /// Aspiration windows: from this depth on, each iteration starts with a
 /// window this wide on either side of the previous iteration's score.
 /// origin: guess. To be tuned by SPRT.
@@ -448,6 +455,7 @@ impl Searcher {
         let mut best_score = -INFINITY;
         let mut best_move = None;
         let mut legal_moves = 0;
+        let mut quiets_tried = 0;
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
@@ -458,6 +466,23 @@ impl Searcher {
             legal_moves += 1;
             let quiet = !is_tactical(board, m);
             let checks = gives_check(&child);
+
+            // Late move pruning: near the leaves, once enough quiet moves have
+            // been tried, the rest (ordered last for a reason) are skipped.
+            if zero_window
+                && !in_check
+                && quiet
+                && !checks
+                && depth <= LMP_MAX_DEPTH
+                && best_score > -MATE_BOUND
+                && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
+            {
+                lab!(note("late move prune"));
+                continue;
+            }
+            if quiet {
+                quiets_tried += 1;
+            }
 
             // Futility pruning: near the leaves, a quiet move can't lift a
             // position that's this far below alpha, so don't search it. The
