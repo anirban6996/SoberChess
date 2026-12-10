@@ -90,6 +90,15 @@ const RFP_MARGIN: i32 = 100;
 /// origin: guess. To be tuned by SPRT.
 const RFP_MAX_DEPTH: i32 = 6;
 
+/// Aspiration windows: from this depth on, each iteration starts with a
+/// window this wide on either side of the previous iteration's score.
+/// origin: guess. To be tuned by SPRT.
+const ASPIRATION_WINDOW: i32 = 25;
+/// Shallow iterations are cheap and their scores jump around, so they use
+/// the full window.
+/// origin: guess.
+const ASPIRATION_MIN_DEPTH: i32 = 4;
+
 /// Late move reductions: moves this far down the ordered list are searched
 /// shallower first. Moves before it (the hash move, captures, killers and the
 /// best-scoring quiet moves) always get the full depth.
@@ -224,13 +233,39 @@ impl Searcher {
             .unwrap_or(MAX_PLY as i32 - 1)
             .clamp(1, MAX_PLY as i32 - 1);
 
+        let mut previous_score: i32 = 0;
         for depth in 1..=max_depth {
             if depth == 2 {
                 self.node_limit = handicap_limit;
             }
             self.seldepth = 0;
             lab!(iteration(depth));
-            let score = self.negamax(board, depth, -INFINITY, INFINITY, 0);
+            // Aspiration window: search a narrow window around the last score.
+            // If the score falls outside it, widen that side and search again,
+            // twice as wide each time.
+            let mut delta = ASPIRATION_WINDOW;
+            let (mut alpha, mut beta) =
+                if depth >= ASPIRATION_MIN_DEPTH && previous_score.abs() < MATE_BOUND {
+                    (previous_score - delta, previous_score + delta)
+                } else {
+                    (-INFINITY, INFINITY)
+                };
+            let score = loop {
+                let score = self.negamax(board, depth, alpha, beta, 0);
+                if self.stopped {
+                    break score;
+                }
+                if score <= alpha {
+                    lab!(note("aspiration fail low"));
+                    alpha = (alpha - delta).max(-INFINITY);
+                } else if score >= beta {
+                    lab!(note("aspiration fail high"));
+                    beta = (beta + delta).min(INFINITY);
+                } else {
+                    break score;
+                }
+                delta *= 2;
+            };
 
             // An interrupted iteration still searched the previous best move first,
             // so any move it settled on is at least as good.
@@ -241,6 +276,7 @@ impl Searcher {
                 break;
             }
 
+            previous_score = score;
             on_iteration(&Report {
                 depth,
                 seldepth: self.seldepth,
