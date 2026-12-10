@@ -22,7 +22,7 @@ use crate::clock::Instant;
 use crate::board::Board;
 use crate::eval::evaluate;
 use crate::movegen::{
-    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, try_move,
+    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see, try_move,
 };
 use crate::moves::{Move, MoveFlag};
 use crate::piece::{Color, PieceType};
@@ -47,6 +47,13 @@ const ORDER_UNDER_PROMOTION: i32 = -100_000;
 /// first, least valuable attacker as tie-break). Indexed by `PieceType::index()`.
 /// origin: copied — same values as MATERIAL_MG in eval.rs (see there).
 const ORDER_PIECE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 0];
+/// Piece values for static exchange evaluation: the ordering values, with
+/// the king worth more than everything else together so it's never traded.
+/// origin: derived — from ORDER_PIECE_VALUE.
+const SEE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 100_000];
+/// Captures that lose material by SEE are tried after every quiet move.
+/// origin: derived — below any history score (which can't go negative).
+const ORDER_LOSING_CAPTURE: i32 = -100_000;
 
 /// History scores are halved once any of them grows past this, keeping them
 /// below the killer-move priority.
@@ -626,6 +633,12 @@ impl Searcher {
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
+            // Captures that lose material in the exchange can't help here (we
+            // could just stand pat), so skip them. Not when in check, where
+            // every move is searched.
+            if !in_check && see(board, moves[i], &SEE_VALUE) < 0 {
+                continue;
+            }
             let Some(child) = try_move(board, moves[i]) else {
                 continue;
             };
@@ -703,8 +716,15 @@ impl Searcher {
         }
         if let Some(victim) = captured_piece(board, m) {
             let attacker = board.grid[m.from].map_or(PieceType::Pawn, |p| p.kind);
-            return ORDER_CAPTURE + 10 * ORDER_PIECE_VALUE[victim.index()]
-                - ORDER_PIECE_VALUE[attacker.index()];
+            let mvv_lva =
+                10 * ORDER_PIECE_VALUE[victim.index()] - ORDER_PIECE_VALUE[attacker.index()];
+            // A capture that loses material in the exchange goes last.
+            let base = if see(board, m, &SEE_VALUE) < 0 {
+                ORDER_LOSING_CAPTURE
+            } else {
+                ORDER_CAPTURE
+            };
+            return base + mvv_lva;
         }
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];
