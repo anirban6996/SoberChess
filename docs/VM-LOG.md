@@ -149,7 +149,7 @@ f664906: also the 3-byte `Move`, stack move lists, the debug board check,
 and a new last job, `positions` (scripts/positions.py on the anti-engine
 suite, 1 h limit).
 
-**Queue 5** (tmux `queue5`, started 11:50 UTC; waits for `queue4`), all on
+**Queue 5** (tmux `queue5`, started 11:49 UTC; waits for `queue4`), all on
 `lazy-smp`, one game at a time so each engine gets its threads:
 
 | Job | What | Limit |
