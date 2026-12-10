@@ -60,6 +60,21 @@ A clear result can take thousands of games, which is hours on a laptop. If
 you can't run it, open the pull request anyway and say so: a maintainer will
 run it. Paste the final `Elo` and `LLR` lines into the pull request.
 
+### When a strength change is merged
+
+Every merged change that gains Elo gets:
+
+1. **A pull request description that explains it:** why it gains (usually
+   "the same search in fewer nodes, so deeper"), the method (time control,
+   openings, adjudication, SPRT bounds, what it was tested against) and where
+   it ran (machine, cores, games at a time). The template has the sections.
+2. **A data release** named `sprt-pr<N>-<topic>`, at the merge commit, never
+   marked Latest, CC0. It holds every game (`games.pgn`), the fastchess log,
+   fastchess's `config.json`, `run.env` (engines, settings, `bench` counts), a
+   README with the results and method, and `SHA256SUMS`. The pull request
+   links to it. Example: [`sprt-pr19-null-move-lmr`](https://github.com/anirban6996/SoberChess/releases/tag/sprt-pr19-null-move-lmr).
+3. **The label** `sprt: passed`.
+
 ## Good places to start
 
 - [TODO.md](TODO.md): the working plan, in order.
