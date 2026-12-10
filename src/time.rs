@@ -37,6 +37,9 @@ pub struct Limits {
     pub binc: Option<u64>,
     pub movestogo: Option<u64>,
     pub infinite: bool,
+    /// `go ponder`: think on the opponent's time. The clock limits apply only
+    /// after `ponderhit`; until then it searches like `go infinite`.
+    pub ponder: bool,
     /// `go mate N`: look for a mate in at most N moves (search 2N plies).
     pub mate: Option<u32>,
     /// `go searchmoves m1 m2 ...`: only these root moves (UCI text).
@@ -75,6 +78,7 @@ impl Limits {
                 "binc" => limits.binc = value().map(|v| v.max(0) as u64),
                 "movestogo" => limits.movestogo = value().map(|v| v.max(1) as u64),
                 "infinite" => limits.infinite = true,
+                "ponder" => limits.ponder = true,
                 "mate" => limits.mate = value().map(|v| v.clamp(1, 1000) as u32),
                 _ => {}
             }

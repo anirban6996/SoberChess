@@ -147,9 +147,10 @@ Things GUIs and users expect from a standard engine. None blocks normal use;
 do them between the steps above, after the running SPRTs finish. Most order
 first.
 
-- [ ] **Pondering** (`go ponder`, `ponderhit`): think on the opponent's time.
-  Today `ponderhit` is accepted but ignored. Needs the clock to start at
-  `ponderhit`, not at `go ponder`. SPRT with pondering on for both sides.
+- [~] **Pondering** (`go ponder`, `ponderhit`): think on the opponent's time.
+  Done: the clock starts at `ponderhit`, `stop` ends a ponder search, and
+  `bestmove` names the expected reply (`ponder <move>`). Left: a match with
+  pondering on. fastchess can't ponder, so this needs cutechess-cli.
 - [ ] **`Move Overhead` option**: the time safety margin, now fixed at
   `MOVE_OVERHEAD_MS` (30 ms). Slow GUIs and online play need more.
 - [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search

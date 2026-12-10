@@ -171,6 +171,11 @@ pub struct Searcher {
     seldepth: usize,
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
+    /// Set from outside on `ponderhit`: the opponent played the move we
+    /// were pondering on, so the clock starts now.
+    ponderhit: Arc<AtomicBool>,
+    /// Searching on the opponent's time (`go ponder`, no `ponderhit` yet).
+    pondering: bool,
     stopped: bool,
     start: Instant,
     budget: TimeBudget,
@@ -194,6 +199,8 @@ impl Searcher {
             nodes: 0,
             seldepth: 0,
             stop_signal,
+            ponderhit: Arc::new(AtomicBool::new(false)),
+            pondering: false,
             stopped: false,
             start: Instant::now(),
             budget: TimeBudget::UNLIMITED,
@@ -217,6 +224,20 @@ impl Searcher {
         self.tt = TranspositionTable::new(megabytes);
     }
 
+    /// The flag the UCI thread sets on `ponderhit`.
+    pub fn ponderhit_signal(&self) -> Arc<AtomicBool> {
+        self.ponderhit.clone()
+    }
+
+    /// After `ponderhit`, the search becomes a normal timed one whose clock
+    /// starts now (the time already spent was the opponent's).
+    fn check_ponderhit(&mut self) {
+        if self.pondering && self.ponderhit.load(Ordering::Relaxed) {
+            self.pondering = false;
+            self.start = Instant::now();
+        }
+    }
+
     /// Forget everything learned from the previous game.
     pub fn new_game(&mut self) {
         self.tt.clear();
@@ -235,6 +256,7 @@ impl Searcher {
         mut on_iteration: impl FnMut(&Report),
     ) -> Option<Move> {
         self.start = Instant::now();
+        self.pondering = limits.ponder;
         self.budget = time::plan(limits, board.side);
         // The strength handicap's node cap starts at depth 2 (below), so even
         // the weakest level finishes one full iteration and picks a real move.
@@ -332,22 +354,30 @@ impl Searcher {
                 pv: self.pv[0].clone(),
             });
 
-            let out_of_time = self
-                .budget
-                .soft
-                .is_some_and(|soft| self.start.elapsed() >= soft);
-            let only_move = root_moves.len() == 1 && self.budget.soft.is_some();
+            // While pondering nothing ends the search but `stop` or the
+            // deepest depth: the clock isn't ours yet.
+            self.check_ponderhit();
+            let timed = !self.pondering;
+            let out_of_time = timed
+                && self
+                    .budget
+                    .soft
+                    .is_some_and(|soft| self.start.elapsed() >= soft);
+            let only_move = timed && root_moves.len() == 1 && self.budget.soft.is_some();
             let mate_found = score.abs() >= MATE_BOUND && depth >= MATE - score.abs();
-            if out_of_time || only_move || (mate_found && !limits.infinite) {
+            if out_of_time || only_move || (mate_found && !limits.infinite && timed) {
                 break;
             }
         }
 
-        // UCI: under `go infinite`, don't answer until the GUI sends `stop`.
-        if limits.infinite {
-            while !self.stop_signal.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(1));
+        // UCI: under `go infinite`, or while pondering, don't answer until the
+        // GUI sends `stop` (or `ponderhit`, which makes the answer due now).
+        while (limits.infinite || self.pondering) && !self.stop_signal.load(Ordering::Relaxed) {
+            self.check_ponderhit();
+            if !limits.infinite && !self.pondering {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(1));
         }
         Some(best_move)
     }
@@ -719,10 +749,12 @@ impl Searcher {
         if self.node_limit.is_some_and(|limit| self.nodes >= limit) {
             self.stopped = true;
         } else if self.nodes.is_multiple_of(CHECK_INTERVAL) {
-            let out_of_time = self
-                .budget
-                .hard
-                .is_some_and(|hard| self.start.elapsed() >= hard);
+            self.check_ponderhit();
+            let out_of_time = !self.pondering
+                && self
+                    .budget
+                    .hard
+                    .is_some_and(|hard| self.start.elapsed() >= hard);
             self.stopped = out_of_time || self.stop_signal.load(Ordering::Relaxed);
         }
         self.stopped

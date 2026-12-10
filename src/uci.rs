@@ -87,6 +87,8 @@ struct Engine {
     worker: Option<JoinHandle<Searcher>>,
     worker_is_infinite: bool,
     stop: Arc<AtomicBool>,
+    /// Set on `ponderhit`; shared with the searcher.
+    ponderhit: Arc<AtomicBool>,
     out: Output,
     /// The three strength options. UCI_Elo only counts while UCI_LimitStrength
     /// is on; otherwise Skill Level decides.
@@ -98,12 +100,15 @@ struct Engine {
 impl Engine {
     fn new(out: Output) -> Engine {
         let stop = Arc::new(AtomicBool::new(false));
+        let searcher = Searcher::new(DEFAULT_HASH_MB, stop.clone());
+        let ponderhit = searcher.ponderhit_signal();
         Engine {
             position: Position::start(),
-            searcher: Some(Searcher::new(DEFAULT_HASH_MB, stop.clone())),
+            searcher: Some(searcher),
             worker: None,
             worker_is_infinite: false,
             stop,
+            ponderhit,
             out,
             skill_level: MAX_LEVEL,
             limit_strength: false,
@@ -143,6 +148,7 @@ impl Engine {
                         "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
                     ),
                 );
+                send(&self.out, "option name Ponder type check default false");
                 send(
                     &self.out,
                     "option name UCI_LimitStrength type check default false",
@@ -178,7 +184,8 @@ impl Engine {
                 }
             }
             "stop" => self.stop_search(),
-            "ponderhit" | "debug" | "register" => {}
+            "ponderhit" => self.ponderhit.store(true, Ordering::Relaxed),
+            "debug" | "register" => {}
             "quit" => {
                 self.stop_search();
                 return false;
@@ -263,14 +270,24 @@ impl Engine {
         let history = self.position.history.clone();
         let out = self.out.clone();
         self.stop.store(false, Ordering::Relaxed);
-        self.worker_is_infinite = limits.infinite;
+        self.ponderhit.store(false, Ordering::Relaxed);
+        // A ponder search waits for `stop` or `ponderhit` like an infinite one.
+        self.worker_is_infinite = limits.infinite || limits.ponder;
 
         let worker = thread::Builder::new()
             .name("search".into())
             .stack_size(SEARCH_THREAD_STACK)
             .spawn(move || {
-                let best = searcher.search(&board, &history, &limits, |r| send(&out, info_line(r)));
+                let mut last_pv = Vec::new();
+                let best = searcher.search(&board, &history, &limits, |r| {
+                    last_pv = r.pv.clone();
+                    send(&out, info_line(r))
+                });
                 match best {
+                    // The reply we expect, for the GUI to ponder on.
+                    Some(m) if last_pv.first() == Some(&m) && last_pv.len() >= 2 => {
+                        send(&out, format!("bestmove {m} ponder {}", last_pv[1]))
+                    }
                     Some(m) => send(&out, format!("bestmove {m}")),
                     // Checkmated or stalemated: UCI's null move.
                     None => send(&out, "bestmove 0000"),
@@ -404,7 +421,41 @@ mod tests {
         output
             .lines()
             .find_map(|l| l.strip_prefix("bestmove "))
+            .and_then(|rest| rest.split_whitespace().next())
             .expect("no bestmove")
+    }
+
+    #[test]
+    fn pondering_waits_for_ponderhit_or_stop() {
+        assert!(session("uci\n").contains("option name Ponder type check default false"));
+        // A normal search names the reply it expects.
+        let out = session("position startpos\ngo depth 5\n");
+        let line = out.lines().find(|l| l.starts_with("bestmove")).unwrap();
+        assert!(line.contains(" ponder "), "{line}");
+        // go ponder with a clock: no bestmove until ponderhit, then the
+        // clock applies and the answer comes on its own.
+        let mut engine = Engine::new(Arc::new(Mutex::new(Vec::new())));
+        let run = |engine: &mut Engine, cmd: &str| {
+            engine.handle(cmd);
+        };
+        run(&mut engine, "position startpos moves e2e4");
+        run(&mut engine, "go ponder wtime 1000 btime 1000");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(engine.worker.as_ref().is_some_and(|w| !w.is_finished()));
+        run(&mut engine, "ponderhit");
+        let start = std::time::Instant::now();
+        while engine.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            assert!(
+                start.elapsed().as_millis() < 900,
+                "ponderhit didn't start the clock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // go ponder then stop: answers immediately.
+        run(&mut engine, "go ponder wtime 1000 btime 1000");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        run(&mut engine, "stop");
+        assert!(engine.worker.is_none());
     }
 
     #[test]
