@@ -148,3 +148,15 @@ Restarted 11:43 UTC (still waiting) at the newer `search-unmake` tip
 f664906: also the 3-byte `Move`, stack move lists, the debug board check,
 and a new last job, `positions` (scripts/positions.py on the anti-engine
 suite, 1 h limit).
+
+**Queue 5** (tmux `queue5`, started 11:50 UTC; waits for `queue4`), all on
+`lazy-smp`, one game at a time so each engine gets its threads:
+
+| Job | What | Limit |
+|---|---|---|
+| `smt-nps` | nodes/s from the start position with 1, 8 and 16 threads | 1 h |
+| `smt-8v1` | SPRT, 8 threads vs 1, bounds [0, 50] | 1 h |
+| `smt-16v8` | SPRT, 16 threads (both hardware threads per core, SMT) vs 8, bounds [0, 15] | 3 h |
+
+SMT is on at the VM level (8 cores x 2 threads). These measure whether the
+engine gains from the second thread of each core.
