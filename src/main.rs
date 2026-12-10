@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    bitboard::init();
     match args.first().map(String::as_str) {
         None | Some("uci") => uci::run(io::stdin().lock(), Arc::new(Mutex::new(io::stdout()))),
         Some("bench") => {

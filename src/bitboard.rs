@@ -170,12 +170,180 @@ fn ray_attacks(dir: usize, square: usize, occupied: Bitboard) -> Bitboard {
     ray ^ RAYS[dir][nearest]
 }
 
-pub fn rook_attacks(square: usize, occupied: Bitboard) -> Bitboard {
+/// Rook attacks by walking the four rays. Builds the magic tables, and checks them.
+fn rook_attacks_slow(square: usize, occupied: Bitboard) -> Bitboard {
     (0..4).fold(0, |set, dir| set | ray_attacks(dir, square, occupied))
 }
 
-pub fn bishop_attacks(square: usize, occupied: Bitboard) -> Bitboard {
+/// Bishop attacks by walking the four diagonal rays.
+fn bishop_attacks_slow(square: usize, occupied: Bitboard) -> Bitboard {
     (4..8).fold(0, |set, dir| set | ray_attacks(dir, square, occupied))
+}
+
+// ---------------------------------------------------------------------------
+// Magic bitboards
+// ---------------------------------------------------------------------------
+//
+// A slider's attacks depend only on the pieces on its lines, not counting the
+// last square of each line (a piece there blocks nothing beyond it). Those
+// squares are the square's `mask`: at most 12 for a rook, 9 for a bishop.
+// Every pattern of pieces on the mask is a subset of it, at most 2^12 = 4096.
+//
+// Multiply the pattern by a well-chosen 64-bit number (the magic) and keep the
+// top `bits` bits: for a good magic, patterns with different attacks always
+// land on different indices. Then attacks are one table read:
+//
+//     TABLE[offset + ((occupied & mask) * magic) >> (64 - bits)]
+//
+// The magics aren't copied from anywhere: `find_magic` tries random sparse
+// numbers until one works for that square, at start-up (a few milliseconds).
+
+/// Seed for the magic search. Any value works; it only decides which of the
+/// many working magics are found.
+/// origin: guess.
+const MAGIC_SEED: u64 = 0x50BE_2C4E_5500_0001;
+
+struct Magic {
+    mask: Bitboard,
+    magic: u64,
+    shift: u32,
+    offset: usize,
+}
+
+struct Magics {
+    rook: [Magic; 64],
+    bishop: [Magic; 64],
+    table: Vec<Bitboard>,
+}
+
+static MAGICS: std::sync::LazyLock<Magics> = std::sync::LazyLock::new(build_magics);
+
+impl Magic {
+    fn index(&self, occupied: Bitboard) -> usize {
+        self.offset + ((occupied & self.mask).wrapping_mul(self.magic) >> self.shift) as usize
+    }
+}
+
+/// The squares whose occupancy matters for a slider on `square` moving in
+/// `dirs`: each ray without its last square.
+fn relevant_mask(square: usize, dirs: std::ops::Range<usize>) -> Bitboard {
+    let mut mask = 0;
+    for dir in dirs {
+        let ray = RAYS[dir][square];
+        if ray == 0 {
+            continue;
+        }
+        let last = if increasing(dir) {
+            63 - ray.leading_zeros() as usize
+        } else {
+            ray.trailing_zeros() as usize
+        };
+        mask |= ray & !bit(last);
+    }
+    mask
+}
+
+/// Finds a magic for one square and fills its part of `table`. Returns it.
+fn find_magic(
+    square: usize,
+    mask: Bitboard,
+    slow: fn(usize, Bitboard) -> Bitboard,
+    table: &mut Vec<Bitboard>,
+    rng: &mut u64,
+) -> Magic {
+    let bits = mask.count_ones();
+    let size = 1usize << bits;
+    // Every subset of the mask with its attacks ("carry-rippler" enumeration).
+    let mut patterns = Vec::with_capacity(size);
+    let mut subset: Bitboard = 0;
+    loop {
+        patterns.push((subset, slow(square, subset)));
+        subset = subset.wrapping_sub(mask) & mask;
+        if subset == 0 {
+            break;
+        }
+    }
+    let offset = table.len();
+    table.resize(offset + size, 0);
+    let mut used = vec![0u32; size]; // which attempt last wrote each slot
+    let mut next = || {
+        let (state, value) = crate::zobrist::split_mix(*rng);
+        *rng = state;
+        value
+    };
+    for attempt in 1u32.. {
+        // Sparse numbers (few bits set) work far more often.
+        let magic = next() & next() & next();
+        // Quick reject: the top byte of mask * magic should have several bits.
+        if (mask.wrapping_mul(magic) >> 56).count_ones() < 6 {
+            continue;
+        }
+        let candidate = Magic {
+            mask,
+            magic,
+            shift: 64 - bits,
+            offset,
+        };
+        let fits = patterns.iter().all(|&(pattern, attacks)| {
+            let slot = candidate.index(pattern) - offset;
+            if used[slot] != attempt {
+                used[slot] = attempt;
+                table[offset + slot] = attacks;
+                true
+            } else {
+                table[offset + slot] == attacks
+            }
+        });
+        if fits {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn build_magics() -> Magics {
+    let mut table = Vec::new();
+    let mut rng = MAGIC_SEED;
+    let rook = std::array::from_fn(|sq| {
+        find_magic(
+            sq,
+            relevant_mask(sq, 0..4),
+            rook_attacks_slow,
+            &mut table,
+            &mut rng,
+        )
+    });
+    let bishop = std::array::from_fn(|sq| {
+        find_magic(
+            sq,
+            relevant_mask(sq, 4..8),
+            bishop_attacks_slow,
+            &mut table,
+            &mut rng,
+        )
+    });
+    Magics {
+        rook,
+        bishop,
+        table,
+    }
+}
+
+/// Builds the magic tables now instead of on first use, so the first search
+/// isn't the one that pays for it. (The lab builds them on first use.)
+#[allow(dead_code)]
+pub fn init() {
+    std::sync::LazyLock::force(&MAGICS);
+}
+
+pub fn rook_attacks(square: usize, occupied: Bitboard) -> Bitboard {
+    let m = &*MAGICS;
+    m.table[m.rook[square].index(occupied)]
+}
+
+pub fn bishop_attacks(square: usize, occupied: Bitboard) -> Bitboard {
+    let m = &*MAGICS;
+    m.table[m.bishop[square].index(occupied)]
 }
 
 pub fn queen_attacks(square: usize, occupied: Bitboard) -> Bitboard {
@@ -206,6 +374,61 @@ pub fn show(set: Bitboard) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magic_attacks_match_the_ray_walk() {
+        let mut rng = 7u64;
+        for square in 0..64 {
+            for _ in 0..2000 {
+                let (state, a) = crate::zobrist::split_mix(rng);
+                let (state, b) = crate::zobrist::split_mix(state);
+                rng = state;
+                let occupied = a & b; // about a quarter of the squares
+                assert_eq!(
+                    rook_attacks(square, occupied),
+                    rook_attacks_slow(square, occupied)
+                );
+                assert_eq!(
+                    bishop_attacks(square, occupied),
+                    bishop_attacks_slow(square, occupied)
+                );
+            }
+            // Every pattern on the mask, too.
+            for (dirs, fast, slow) in [
+                (
+                    0..4,
+                    rook_attacks as fn(usize, Bitboard) -> Bitboard,
+                    rook_attacks_slow as fn(usize, Bitboard) -> Bitboard,
+                ),
+                (4..8, bishop_attacks, bishop_attacks_slow),
+            ] {
+                let mask = relevant_mask(square, dirs);
+                let mut subset: Bitboard = 0;
+                loop {
+                    assert_eq!(fast(square, subset), slow(square, subset));
+                    subset = subset.wrapping_sub(mask) & mask;
+                    if subset == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn magic_table_sizes() {
+        // Rook masks have 10-12 squares, bishop masks 5-9.
+        let m = &*MAGICS;
+        assert!(m
+            .rook
+            .iter()
+            .all(|r| (10..=12).contains(&r.mask.count_ones())));
+        assert!(m
+            .bishop
+            .iter()
+            .all(|b| (5..=9).contains(&b.mask.count_ones())));
+        assert_eq!(m.table.len(), 102_400 + 5_248);
+    }
     use crate::board::square_from_notation as sq;
     use crate::piece::Color;
 
