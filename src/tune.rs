@@ -139,6 +139,7 @@ pub fn run(settings: &Settings) -> io::Result<()> {
         }
     }
 
+    normalise_piece_square(&mut weights);
     let validation_error = error(&validation, &weights, scale, settings.threads);
     let rounded: Vec<Pair> = weights
         .iter()
@@ -154,6 +155,40 @@ pub fn run(settings: &Settings) -> io::Result<()> {
     fs::write(&settings.out, weights_file(&rounded, &origin))?;
     eprintln!("wrote {}", settings.out);
     Ok(())
+}
+
+/// Moves each piece-square table's average into the piece's material weight.
+///
+/// Every piece scores material + its square's entry, so adding x to material
+/// and subtracting x from all 64 entries changes no evaluation. Tuning leaves
+/// that split arbitrary (it put much of the knight's value into its table).
+/// After this, material is the piece's average value and the table says how
+/// much better or worse than average each square is. The average is over
+/// squares the piece can stand on: pawns never stand on ranks 1 or 8, and
+/// those entries are left alone. Kings: both sides always have exactly one,
+/// so their material weight stays 0 and only the table is centred.
+fn normalise_piece_square(weights: &mut [[f64; 2]]) {
+    for piece in 0..6 {
+        let table = PIECE_SQUARE + piece * 64;
+        let squares: Vec<usize> = if piece == 0 {
+            (8..56).collect() // ranks 7 down to 2 (rank 8 is first)
+        } else {
+            (0..64).collect()
+        };
+        for phase in 0..2 {
+            let mean = squares
+                .iter()
+                .map(|&sq| weights[table + sq][phase])
+                .sum::<f64>()
+                / squares.len() as f64;
+            for &sq in &squares {
+                weights[table + sq][phase] -= mean;
+            }
+            if piece != 5 {
+                weights[MATERIAL + piece][phase] += mean;
+            }
+        }
+    }
 }
 
 /// Reads `FEN | score | result` lines. Returns (training, validation, skipped).
@@ -419,6 +454,20 @@ mod tests {
             let numerical = (up - down) / (2.0 * h);
             assert!((numerical - grad[MATERIAL][phase]).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn normalising_changes_no_evaluation() {
+        let entry =
+            parse("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 | 0 | 0.5")
+                .unwrap();
+        // Arbitrary but different weights everywhere.
+        let mut weights: Vec<[f64; 2]> = (0..NUM_WEIGHTS)
+            .map(|i| [(i % 37) as f64 * 3.0, (i % 23) as f64 * 5.0])
+            .collect();
+        let before = eval(&entry, &weights);
+        normalise_piece_square(&mut weights);
+        assert!((eval(&entry, &weights) - before).abs() < 1e-9);
     }
 
     #[test]
