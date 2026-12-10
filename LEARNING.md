@@ -78,7 +78,7 @@ rust-gdb target/debug/sober-chess
 Then, at the `(gdb)` prompt:
 
 ```
-(gdb) break sober_chess::search::Searcher::negamax_node
+(gdb) break sober_chess::search::Searcher::negamax
 (gdb) run < target/search.in
 (gdb) bt                 # the call stack: count the negamax frames
 (gdb) info locals
@@ -123,8 +123,8 @@ Sizes below were measured on this code with `std::mem::size_of`, on x86-64.
 | global table | `static const uint64_t keys[…]` | `pub const KEYS`: **a copy at every use** (see exercise A). `static` = one copy | `zobrist.rs:22` |
 | function pointer + context | `void (*cb)(void *ctx, …)` | `impl FnMut(&Report)`: a closure, compiled into a separate copy for each caller | `search.rs:160` |
 | interface / vtable | struct of function pointers | trait: `impl fmt::Display for Move` gives `println!("{m}")` | `moves.rs:38` |
-| `#ifdef` | `#ifdef DEBUG` | `#[cfg(test)]`, `#[cfg(sober_lab)]` | `search.rs:61` |
-| macro | `#define` | `macro_rules!`: works on syntax, not text | `search.rs:61` |
+| `#ifdef` | `#ifdef DEBUG` | `#[cfg(test)]`: code compiled only for tests | `search.rs:653` |
+| macro | `#define` | `macro_rules!`: works on syntax, not text. Calls end in `!`, like `format!` and `assert_eq!` | `uci.rs` |
 | thread | `pthread_create` + `pthread_join` | `thread::Builder::new().stack_size(64 MB).spawn(…)` then `.join()` | `uci.rs:269`, `:292` |
 | atomic flag | `atomic_bool stop` | `Arc<AtomicBool>`: `Arc` is a reference count, so both threads own it | `uci.rs:89`, `search.rs:450` |
 | mutex | `pthread_mutex_t` + the data beside it | `Arc<Mutex<dyn Write + Send>>`: the lock *contains* the data, so you can't touch it unlocked | `uci.rs:29` |
@@ -140,7 +140,7 @@ thread can own it at a time, which is how Rust prevents a data race at
 compile time rather than with a lock.
 
 **Why the 64 MB thread stack?** The search recurses up to 128 plies, and each
-`negamax_node` frame is about 1.6 KB in a debug build. You can see the real
+`negamax` frame is about 1.6 KB in a debug build. You can see the real
 frame sizes with gdb's `info frame` (section 2).
 
 ## 4. Exercises
@@ -167,16 +167,16 @@ each) but only hold 0–63.
 1. Make them `u8`, and fix every compiler error. The errors are the lesson:
    each one is a place that depended on the type.
 2. `Entry` gets smaller too. Measure `bench`. The node count must stay at
-   1,281,958, and nodes per second should go up.
+   448,065, and nodes per second should go up.
 
 **C. Watch the race condition.** Add `quit` as a third line of
-`target/search.in`. Run it in gdb with a breakpoint on `negamax_node`, and
+`target/search.in`. Run it in gdb with a breakpoint on `negamax`, and
 when it stops, `delete` the breakpoint and `continue`: the search ends almost
 at once. While gdb held the search thread, the main thread read `quit` and
 set the stop flag. Explain why it doesn't happen without a debugger (hint:
 timing).
 
-**D. Find the recursion limit.** Set a breakpoint in `negamax_node` with the
+**D. Find the recursion limit.** Set a breakpoint in `negamax` with the
 condition `ply == 6` (`condition 1 ply == 6` in gdb), run
 `go depth 8`, and count the frames in the call stack. Compare their total
 with the 64 MB stack.
@@ -193,7 +193,4 @@ against `compute_hash` over thousands of positions.
 
 ## Also in this repo
 
-- `lab/`: a chess-side visualiser (the evaluation term by term, the search
-  tree node by node), built from the same `src/` compiled to WebAssembly.
-  Run it with `lab/build.sh serve`.
 - `scripts/elo.sh`: measures playing strength against Stockfish.

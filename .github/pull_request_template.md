@@ -8,7 +8,7 @@
 
 ## Tested
 
-<!-- cargo test, perft/bench, scripts/timing.py, the lab... and what came out. -->
+<!-- cargo test, perft/bench, scripts/timing.py... and what came out. -->
 
 ## Strength
 
