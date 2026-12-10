@@ -1,11 +1,32 @@
 # TODO
 
-Two goals: make SoberChess strong at **blitz**, and give it an **NNUE**
-evaluation. Every change that should affect strength gets tested in a match
-against the previous version (SPRT, see [docs/TOOLS.md](docs/TOOLS.md#measuring-strength))
-and is kept only if it wins.
+Goal: make SoberChess **stronger overall** (not only at blitz), ending with an
+**NNUE** evaluation built from scratch.
 
-## 1. Blitz
+Ground rules:
+
+- Every change that should affect strength gets tested in a match against the
+  previous version (SPRT, see [docs/TOOLS.md](docs/TOOLS.md#measuring-strength))
+  and is kept only if it wins.
+- Every constant says where its value came from (`origin:` tags, see
+  [docs/ORIGINS.md](docs/ORIGINS.md)). Copied values get replaced by tuned or
+  derived ones over time.
+
+Order: 0 → 1 → 2 → 3 → 4 → 5. Each step's tools feed the next.
+
+## 0. SPRT script
+
+- [ ] `scripts/sprt.sh <base-ref>`: build the base in a `git worktree` and the
+  working tree, then run fastchess with fixed settings. Replaces the
+  copy-paste recipe in docs/TOOLS.md.
+- [ ] Two modes: **gain** (`elo0=0 elo1=5`) for strength changes, and
+  **non-regression** (`elo0=-5 elo1=0`) for refactors that shouldn't change
+  play.
+- [ ] Re-run `scripts/elo.sh` after each batch of improvements, and
+  `scripts/calibrate_strength.sh` afterwards: skill levels are built on the
+  full-strength search.
+
+## 1. Time management and search
 
 ### Time management (found while testing, 2026-12-09)
 
@@ -16,13 +37,13 @@ clock badly:
 - [ ] **It overshoots its own plan by 2.5×.** With 60 s on the clock it plans
   about 2 s per move (`soft`) but uses 5–6 s, because it starts another
   iteration just before `soft` runs out and then runs until `hard` (3× soft).
-  Fix: don't start an iteration that probably can't finish, for example stop
-  when `elapsed > soft / 2`, since each depth takes about 2–3× the last.
+  Fix: don't start an iteration that probably can't finish. Measure how much
+  longer each depth takes than the last, and decide from that.
 - [ ] **Hard limit too generous.** 3× soft lets one move eat a big chunk of
-  the clock. Try 2×, with a cap such as a tenth of the remaining time.
-- [ ] **Assumes 30 moves left (`DEFAULT_MOVES_TO_GO`).** Blitz engines
-  usually plan for 20–25 more moves early, fewer as the game goes on, and
-  lean more on the increment.
+  the clock.
+- [ ] **Assumes 30 moves left (`DEFAULT_MOVES_TO_GO`, a copied folklore
+  value).** Plan for the remaining game length better, and lean more on the
+  increment.
 - [ ] **Spend more time when the best move keeps changing** between
   iterations, and less when it's stable.
 - [ ] `ucinewgame` with a 1 GB hash takes about 130 ms (clearing the table).
@@ -30,7 +51,10 @@ clock badly:
 
 Measured with `scripts/timing.py`; run it before and after a change.
 
-### Search (biggest gains for the effort)
+### Search
+
+Known techniques; their constants (reductions, margins) get `origin:` tags
+and are tuned, not taken from other engines.
 
 - [ ] Null-move pruning
 - [ ] Late move reductions (LMR)
@@ -41,43 +65,66 @@ Measured with `scripts/timing.py`; run it before and after a change.
 - [ ] Better transposition-table replacement (keep deeper entries), smaller entries
 - [ ] Check extensions are already in; consider singular extensions much later
 
-### Speed
+## 2. Speed
+
+Test each with perft, unchanged node counts in `bench`, and a non-regression
+SPRT.
 
 - [ ] Make/unmake instead of copying the 280-byte board for every move
   (`try_move` clones it; that's most of perft's time)
-- [ ] Magic bitboards for sliders instead of ray loops
+- [ ] Magic bitboards for sliders instead of ray loops. Find our own magic
+  numbers with a search, don't paste published ones.
 - [ ] Shrink `Move` from 24 bytes to 2–4 (LEARNING.md exercise B)
 
-### Measuring
+## 3. Texel tuning
 
-- [ ] Run SPRT matches at a blitz time control such as 10+0.1 or 5+0.05
-- [ ] Re-run `scripts/elo.sh` after each batch of improvements
-- [ ] Re-run `scripts/calibrate_strength.sh` afterwards: skill levels are
-  built on the full-strength search
-
-## 2. NNUE
-
-An NNUE replaces the hand-written evaluation with a small neural network
-that is cheap to update move by move. The machine this was planned on has 4
-CPU cores, 7 GB RAM, no usable GPU and no PyTorch, so the plan avoids all of
-those and does everything in Rust with no dependencies.
+Fit the hand-written evaluation's numbers to game results. It is also the
+first half of the NNUE work: the same data, loss function and optimiser, with
+no hidden layer.
 
 - [ ] **Data:** self-play generator (`sober-chess datagen`): play games from
-  random openings at a fixed node count (about 5,000 per move), record
-  FEN, search score and final result. Skip positions in check and with a
-  capture as best move. Target: 10–50 million positions (hours of CPU).
+  random openings at a fixed node count, record FEN, search score and final
+  result. Skip positions in check and with a capture as best move. Only our
+  own games, no outside datasets.
+- [ ] Turn the `const` tables in `eval.rs` into one parameter vector the
+  tuner can change and the engine can embed.
+- [ ] Separate middlegame and endgame tables for knight, bishop, rook and queen.
+- [ ] **Start from neutral values** (flat piece-square tables, simple
+  material), so the result owes nothing to the copied tables.
+- [ ] Tuner: minimise `(result − sigmoid(K·eval))²`, with K fitted first.
+- [ ] SPRT: tuned vs current. Tag the results `origin: measured`.
+
+## 4. NNUE
+
+An NNUE replaces the hand-written evaluation with a small neural network that
+is cheap to update move by move. **Built from scratch:** weights start
+random, trained only on SoberChess's own games, no pretrained network, no
+outside data. The machine this was planned on has 4 CPU cores, 7 GB RAM, no
+usable GPU and no PyTorch, so everything is in Rust with no dependencies.
+
+- [ ] **Data:** the Texel generator, scaled up to 10–50 million positions
+  (hours of CPU).
 - [ ] **Network:** start simple, `768 → 128 → 1` (12 piece types × 64
-  squares, one accumulator per side to move: "perspective" net), ReLU
-  clipped to 0..1, output scaled to centipawns.
-- [ ] **Trainer:** a small Rust trainer (`sober-chess train` or a separate
-  crate): sparse input, Adam, target = mix of game result and search
-  score, run on 4 threads. Save weights as raw quantised `i16`/`i8`.
+  squares, one accumulator per side to move: "perspective" net), clipped
+  ReLU, output scaled to centipawns. Sizes are a starting guess.
+- [ ] **Trainer:** extend the Texel trainer: sparse input, Adam, target = mix
+  of game result and search score, run on 4 threads. Save weights quantised
+  to `i16`/`i8`; derive the scales from those ranges and write the working
+  down.
 - [ ] **Inference in the engine:** accumulators updated in `put_piece` and
   `remove_piece` (add or subtract one column of weights), evaluate = one
   dot product. Embed the network with `include_bytes!`.
 - [ ] **Keep both evaluations**, switchable with a UCI option, so the
   hand-written one remains for learning and comparison.
-- [ ] **Test:** SPRT against the hand-written evaluation. A first small net
-  trained on our own games may lose. Then iterate: more data, data from the
-  NNUE engine itself, a bigger hidden layer.
+- [ ] **Test:** SPRT against the tuned hand-written evaluation, **at a time
+  control** (not fixed nodes: the net is slower per node). A first small net
+  may lose. Then iterate: more data, data from the NNUE engine itself, a
+  bigger hidden layer.
 - [ ] Recalibrate skill levels afterwards (noise is added to the eval).
+
+## 5. Endgame tablebases (optional)
+
+- [ ] Small gain (5–6 pieces), large cost: 5-piece Syzygy is about 1 GB,
+  6-piece about 150 GB, and a probe is a big job to write ourselves.
+- [ ] Cheaper first use: let fastchess adjudicate games with tablebases to
+  speed up SPRT matches. No engine code needed.

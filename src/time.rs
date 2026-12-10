@@ -9,14 +9,19 @@ use crate::piece::Color;
 // ---------------------------------------------------------------------------
 
 /// Kept in reserve for GUI/OS latency, so we never lose on time.
+/// origin: guess. Measured safe: no time losses in 438 games (scripts/timing.py).
 const MOVE_OVERHEAD_MS: u64 = 30;
 /// Assume this many moves remain when the GUI doesn't send `movestogo`.
+/// origin: copied — folklore value found in many engines and tutorials.
 const DEFAULT_MOVES_TO_GO: u64 = 30;
 /// Share of the increment spent on each move, as a fraction (numerator/denominator).
+/// origin: guess.
 const INCREMENT_SHARE: (u64, u64) = (3, 4);
 /// The hard limit (abort mid-search) is this many times the soft limit.
+/// origin: guess. Too generous, see TODO.md.
 const HARD_LIMIT_MULTIPLIER: u64 = 3;
 /// Never plan to use more than 1/N of the remaining clock on one move.
+/// origin: guess.
 const MAX_CLOCK_FRACTION: u64 = 2;
 
 // ---------------------------------------------------------------------------

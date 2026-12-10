@@ -4,7 +4,8 @@
 //! game phase (how much non-pawn material is left), so for example the king is
 //! told to hide in the middlegame and to centralise in the endgame.
 //!
-//! Every number below is a tuning knob. Piece-square tables are written from
+//! Every number below is a tuning knob, tagged with where its value came from
+//! (`origin:`, see docs/ORIGINS.md). Piece-square tables are written from
 //! White's point of view with rank 8 at the top, exactly as the board looks;
 //! Black uses the same tables mirrored.
 
@@ -26,29 +27,43 @@ macro_rules! lab {
 // ---------------------------------------------------------------------------
 
 /// Indexed by `PieceType::index()`: pawn, knight, bishop, rook, queen, king.
+///
+/// origin: copied (MG) — Chess Programming Wiki, "Simplified Evaluation
+/// Function" (Tomasz Michniewski): N 320, B 330, R 500, Q 900 there; the queen
+/// was raised to 950 here. The pawn's 100 defines the centipawn.
+/// origin: guess (EG) — no source recognised.
 const MATERIAL_MG: [i32; 6] = [100, 320, 330, 500, 950, 0];
 const MATERIAL_EG: [i32; 6] = [120, 300, 320, 550, 1000, 0];
 
 /// How much each piece counts towards "middlegame-ness". 24 = full middlegame.
+///
+/// origin: copied — the usual phase scheme (N 1, B 1, R 2, Q 4, total 24),
+/// from Fruit and used by PeSTO and many engines since. MAX_PHASE is derived:
+/// 8 minor pieces·1 + 4 rooks·2 + 2 queens·4 = 24.
 const PHASE_WEIGHT: [i32; 6] = [0, 1, 1, 2, 4, 0];
 const MAX_PHASE: i32 = 24;
 
+/// origin: guess — no source recognised.
 const BISHOP_PAIR_MG: i32 = 30;
 const BISHOP_PAIR_EG: i32 = 50;
 
 /// Passed pawn bonus by relative rank (index 1 = 2nd rank, 6 = 7th rank).
+/// origin: guess — no source recognised.
 const PASSED_PAWN_MG: [i32; 8] = [0, 0, 5, 10, 20, 35, 60, 0];
 const PASSED_PAWN_EG: [i32; 8] = [0, 10, 15, 25, 45, 75, 120, 0];
 
 /// Applied to every pawn on a file that has more than one pawn of its color.
+/// origin: guess — no source recognised.
 const DOUBLED_PAWN_MG: i32 = -10;
 const DOUBLED_PAWN_EG: i32 = -20;
 
 /// Applied to a pawn with no friendly pawns on either neighbouring file.
+/// origin: guess — no source recognised.
 const ISOLATED_PAWN_MG: i32 = -10;
 const ISOLATED_PAWN_EG: i32 = -15;
 
 /// Rook on a file with no pawns at all / no pawns of its own color.
+/// origin: guess — no source recognised.
 const ROOK_OPEN_FILE_MG: i32 = 25;
 const ROOK_OPEN_FILE_EG: i32 = 10;
 const ROOK_SEMI_OPEN_FILE_MG: i32 = 12;
@@ -56,9 +71,19 @@ const ROOK_SEMI_OPEN_FILE_EG: i32 = 6;
 
 /// "Mop-up" for pawnless endings where one side is clearly winning (e.g. KR vs K):
 /// push the losing king to the edge and bring the winning king closer.
+///
+/// origin: copied (idea and the `14 - distance` form) — Chess Programming
+/// Wiki, "Mop-up Evaluation", which uses weights 4.7 and 1.6. 14 is derived:
+/// the largest Manhattan distance on the board.
+/// origin: guess (the 400, 10 and 4 here).
 const MOP_UP_MIN_ADVANTAGE: i32 = 400;
 const MOP_UP_EDGE_WEIGHT: i32 = 10;
 const MOP_UP_KING_PROXIMITY_WEIGHT: i32 = 4;
+
+// Piece-square tables.
+// origin: copied — every table except PAWN_EG is from the Chess Programming
+// Wiki, "Simplified Evaluation Function" (Tomasz Michniewski), value for value.
+// PAWN_EG: origin: guess — no source recognised.
 
 #[rustfmt::skip]
 const PAWN_MG: [i32; 64] = [
