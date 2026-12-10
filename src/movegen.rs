@@ -242,6 +242,28 @@ pub fn is_tactical(board: &Board, m: Move) -> bool {
     captured_piece(board, m).is_some() || matches!(m.flag, MoveFlag::Promotion(_))
 }
 
+/// `perft` with make/unmake on one board instead of a copy per move. Same
+/// counts; compare their speed with `go perft` and `go perft-copy`.
+pub fn perft_unmake(board: &mut Board, depth: u32) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+    let mover = board.side;
+    let mut nodes = 0;
+    for m in generate_pseudo_legal_moves(board) {
+        let undo = board.make(m);
+        if !in_check(board, mover) {
+            nodes += if depth == 1 {
+                1
+            } else {
+                perft_unmake(board, depth - 1)
+            };
+        }
+        board.unmake(m, undo);
+    }
+    nodes
+}
+
 /// Counts leaf nodes of the legal move tree; used to verify move generation.
 pub fn perft(board: &Board, depth: u32) -> u64 {
     if depth == 0 {
@@ -271,6 +293,47 @@ mod tests {
         for (i, &count) in expected.iter().enumerate() {
             let depth = i as u32 + 1;
             assert_eq!(perft(&board, depth), count, "{fen} depth {depth}");
+            let mut in_place = board.clone();
+            assert_eq!(
+                perft_unmake(&mut in_place, depth),
+                count,
+                "{fen} depth {depth} (make/unmake)"
+            );
+            assert_eq!(in_place, board, "make/unmake changed the board");
+        }
+    }
+
+    /// Walks the move tree: after every make and unmake, the board must be
+    /// identical to before, and `make` must give the same board as copying.
+    fn assert_unmake_restores(board: &mut Board, depth: u32) {
+        if depth == 0 {
+            return;
+        }
+        for m in generate_pseudo_legal_moves(board) {
+            let before = board.clone();
+            let mut copied = board.clone();
+            copied.make_move(m);
+            let undo = board.make(m);
+            assert_eq!(*board, copied, "make {m} in {}", before.to_fen());
+            if !in_check(board, before.side) {
+                assert_unmake_restores(board, depth - 1);
+            }
+            board.unmake(m, undo);
+            assert_eq!(*board, before, "unmake {m} in {}", before.to_fen());
+        }
+    }
+
+    #[test]
+    fn unmake_restores_every_field() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            // En passant both ways, and promotions with and without capture.
+            "4k3/1P6/8/3pP3/8/8/5p2/4K1N1 w - d6 0 40",
+        ] {
+            assert_unmake_restores(&mut Board::from_fen(fen).unwrap(), 3);
         }
     }
 
