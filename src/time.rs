@@ -20,6 +20,16 @@ const INCREMENT_SHARE: (u64, u64) = (3, 4);
 /// The hard limit (abort mid-search) is this many times the soft limit.
 /// origin: guess. Too generous, see TODO.md.
 const HARD_LIMIT_MULTIPLIER: u64 = 3;
+/// How much larger the target for the next-iteration rule is than the basic
+/// plan. The rule stops early whenever the next iteration wouldn't finish in
+/// time, so on average it uses well under its target: in 1,257 games at 8+0.08
+/// it used 136 ms a move where the old rule (start anything before `soft`)
+/// used 221 ms, and it ended games with 4.9 s of 8 s unused. Planning
+/// 221 / 136 = 1.6 times as much spends the clock again, without the wasted,
+/// unfinished iterations. The hard limit stays based on the basic plan.
+/// origin: measured — those SPRT games (TODO.md, time management), as a
+/// fraction (numerator / denominator).
+const PREDICTED_PLAN_SCALE: (u64, u64) = (8, 5);
 /// Never plan to use more than 1/N of the remaining clock on one move.
 /// origin: guess.
 const MAX_CLOCK_FRACTION: u64 = 2;
@@ -108,9 +118,10 @@ pub fn plan(limits: &Limits, side: Color) -> TimeBudget {
 
     let usable = clock.saturating_sub(MOVE_OVERHEAD_MS).max(1);
     let max_per_move = (usable / MAX_CLOCK_FRACTION).max(1);
-    let soft = (usable / moves_to_go + increment * INCREMENT_SHARE.0 / INCREMENT_SHARE.1)
+    let basic = (usable / moves_to_go + increment * INCREMENT_SHARE.0 / INCREMENT_SHARE.1)
         .clamp(1, max_per_move);
-    let hard = (soft * HARD_LIMIT_MULTIPLIER).clamp(soft, max_per_move);
+    let hard = (basic * HARD_LIMIT_MULTIPLIER).clamp(basic, max_per_move);
+    let soft = (basic * PREDICTED_PLAN_SCALE.0 / PREDICTED_PLAN_SCALE.1).clamp(1, hard);
 
     TimeBudget {
         soft: Some(Duration::from_millis(soft)),
@@ -189,6 +200,17 @@ mod tests {
         assert_eq!(limits.winc, Some(1_000));
         assert_eq!(limits.depth, Some(7));
         assert!(!limits.infinite);
+    }
+
+    #[test]
+    fn clock_plan_is_scaled_but_stays_under_hard() {
+        let limits = Limits::parse(&["wtime", "60000", "btime", "60000"]);
+        let budget = plan(&limits, Color::White);
+        let (soft, hard) = (budget.soft.unwrap(), budget.hard.unwrap());
+        // Basic plan: (60,000 - 30) / 30 = 1,999 ms; scaled by 8/5.
+        assert_eq!(soft.as_millis(), 1_999 * 8 / 5);
+        assert_eq!(hard.as_millis(), 1_999 * 3);
+        assert!(soft <= hard);
     }
 
     #[test]
