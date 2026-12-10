@@ -160,3 +160,15 @@ suite, 1 h limit).
 
 SMT is on at the VM level (8 cores x 2 threads). These measure whether the
 engine gains from the second thread of each core.
+
+**12:00 UTC.** The tuned-weights SPRT (`sprt-texel`) stopped at its 5,000
+game limit: +3.96 +/- 8.77 Elo, LLR 0.38 (13%), undecided. The overnight
+queue then started `null-move`.
+
+**Queue 6** (tmux `queue6`, started 12:04 UTC; waits for `queue5`), on
+`magic` (34158e5, magic bitboards on top of `search-unmake`):
+
+| Job | What | Limit |
+|---|---|---|
+| `magic-nps` | Kiwipete depth 13 nodes/s, ray walk vs magic, 3 runs each | 1 h |
+| `magic` | SPRT vs `search-unmake`, gain bounds [0, 5] | 3 h |
