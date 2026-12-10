@@ -136,3 +136,7 @@ then the whole stack against `master`, 2 h limit each:
 | `lmp` | `lmp` (late move pruning) | `futility` |
 | `see` | `see` (static exchange evaluation) | `lmp` |
 | `stack` | `see` | `master` |
+
+**Queue 3** (tmux `queue3`, started 10:54 UTC; waits for `queue2`):
+`tt-replace` (depth- and generation-preferred table replacement) vs
+`lazy-smp`, 2 h limit.
