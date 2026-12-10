@@ -135,3 +135,22 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
   6-piece about 150 GB, and a probe is a big job to write ourselves.
 - [ ] Cheaper first use: let fastchess adjudicate games with tablebases to
   speed up SPRT matches. No engine code needed.
+
+## Also: UCI completeness
+
+Things GUIs and users expect from a standard engine. None blocks normal use;
+do them between the steps above, after the running SPRTs finish. Most order
+first.
+
+- [ ] **Pondering** (`go ponder`, `ponderhit`): think on the opponent's time.
+  Today `ponderhit` is accepted but ignored. Needs the clock to start at
+  `ponderhit`, not at `go ponder`. SPRT with pondering on for both sides.
+- [ ] **`Move Overhead` option**: the time safety margin, now fixed at
+  `MOVE_OVERHEAD_MS` (30 ms). Slow GUIs and online play need more.
+- [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search
+  each root move outside the previous best lines.
+- [ ] **`Clear Hash`** button: clear the transposition table without a new
+  game.
+- [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.
+- [ ] **`UCI_Chess960`**: Fischer Random. Castling has to work from any
+  rook and king squares, in FEN (Shredder/X-FEN) and in move strings.
