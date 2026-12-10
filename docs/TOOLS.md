@@ -155,25 +155,40 @@ first if you want the history to be exact.
 Choose `LEVELS` around the last rating, so SoberChess scores 25–75% at each.
 
 **Against your previous version (did my change help?).** Much more sensitive
-than measuring against Stockfish:
+than measuring against Stockfish. `scripts/sprt.sh` builds an earlier version
+in a temporary git worktree, builds your working tree (uncommitted changes
+included) and plays them against each other until the result is clear:
 
 ```sh
-git stash && cargo build --release && cp target/release/sober-chess /tmp/sober-base && git stash pop
-cargo build --release
-fastchess -engine name=new cmd=target/release/sober-chess -engine name=base cmd=/tmp/sober-base \
-  -each tc=8+0.08 option.Hash=64 \
-  -openings file=.elo/8moves_v3.pgn format=pgn order=random \
-  -rounds 2000 -repeat -concurrency 4 \
-  -sprt elo0=0 elo1=5 alpha=0.05 beta=0.05 model=normalized
+scripts/sprt.sh                      # working tree vs master (vs HEAD when on master)
+scripts/sprt.sh 3fafb54              # vs any commit, branch or tag
+scripts/sprt.sh --nonreg             # for refactors that shouldn't change play
+RUN=<run-id> scripts/sprt.sh         # resume a run stopped with Ctrl-C
+TC=10+0.1 CONCURRENCY=3 scripts/sprt.sh   # settings: TC, HASH, CONCURRENCY, ROUNDS, ELO0, ELO1
 ```
 
 SPRT (sequential probability ratio test) stops once the result is clear:
 
-- **H1 accepted:** the change gains Elo.
-- **H0 accepted:** it doesn't.
+- **H1 accepted:** the change passes. Exit status 0.
+- **H0 accepted:** it fails. Exit status 1.
 
-A small change can take thousands of games. `.elo/8moves_v3.pgn` appears
-after the first `scripts/elo.sh` run.
+There are two modes. Their bounds, in normalized Elo, are common choices, not
+derived:
+
+| Mode | Bounds | H1 means | Use for |
+|---|---|---|---|
+| gain (default) | `[0, 5]` | the change gains Elo | search, evaluation, time management |
+| `--nonreg` | `[-5, 0]` | the change loses at most a few Elo | speed work, refactors |
+
+Before playing, the script runs `bench` on both engines and prints the node
+counts. **The same count means the search is unchanged**: a refactor that
+keeps it only changed speed, which is what `--nonreg` then checks. A
+different count from a "pure refactor" means a bug.
+
+A small change can take thousands of games, hours at the default 8+0.08.
+Each run is kept in `.elo/sprt/<date>-<time>-<base>-vs-<new>/` with both
+engine binaries (copied, so rebuilding during a match changes nothing), the
+games and the full fastchess log.
 
 ### Calibrating skill levels
 
