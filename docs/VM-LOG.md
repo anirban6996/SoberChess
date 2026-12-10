@@ -144,3 +144,7 @@ then the whole stack against `master`, 2 h limit each:
 **Queue 4** (tmux `queue4`, started 11:09 UTC; waits for `queue3`):
 `search-unmake` (the search on make/unmake) vs `see`, non-regression,
 3 h limit. It searches the identical tree, so only speed can change.
+Restarted 11:43 UTC (still waiting) at the newer `search-unmake` tip
+f664906: also the 3-byte `Move`, stack move lists, the debug board check,
+and a new last job, `positions` (scripts/positions.py on the anti-engine
+suite, 1 h limit).
