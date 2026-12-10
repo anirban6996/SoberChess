@@ -78,7 +78,9 @@ Test each with perft, unchanged node counts in `bench`, and a non-regression
 SPRT.
 
 - [ ] Make/unmake instead of copying the 280-byte board for every move
-  (`try_move` clones it; that's most of perft's time)
+  - [x] `Board::make` / `Board::unmake` with `Undo`; perft uses it (2x faster)
+  - [ ] The search (after the search-stack branches merge); null move too
+  - [ ] Pins and checkers, so most moves need no legality test
 - [ ] Magic bitboards for sliders instead of ray loops. Find our own magic
   numbers with a search, don't paste published ones.
 - [ ] Shrink `Move` from 24 bytes to 2–4 (LEARNING.md exercise B)
