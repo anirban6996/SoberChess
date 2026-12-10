@@ -1,6 +1,9 @@
-# Runs on every push to master and every pull request.
-# Linux only: on a private repo, Windows minutes cost 2x and macOS 10x,
-# and the code has no platform-specific parts worth testing on each OS.
+# Runs on every push to master and every pull request, including pull
+# requests from forks. Those run with read-only permissions and no secrets, and
+# GitHub waits for the owner's approval before a first-time contributor's run.
+# Lints and the lab run on Linux only; the tests also run on Windows and macOS,
+# which contributors use and the release builds for. The repo is public, so
+# GitHub-hosted runners cost nothing.
 name: CI
 
 on:
@@ -37,6 +40,27 @@ jobs:
 
       - name: Tests (including the match against a random mover)
         run: cargo test --release --locked -- --include-ignored
+
+      - name: Bench
+        run: cargo run --release --locked -- bench 5
+
+  # Windows and macOS: the same tests, so a change that only breaks there is
+  # caught before release. Not required for merging; they're slower to start.
+  test-other-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Tests
+        run: cargo test --release --locked
 
       - name: Bench
         run: cargo run --release --locked -- bench 5
