@@ -65,33 +65,6 @@ jobs:
       - name: Bench
         run: cargo run --release --locked -- bench 5
 
-  # Cross-compiles for Android arm64 (DroidFish and other chess apps) with
-  # the NDK that GitHub's Ubuntu runners come with. Build only: the binary
-  # can't run here.
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-linux-android
-            clang: aarch64-linux-android24-clang
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
-
-      - name: Build
-        run: |
-          linker="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.clang }}"
-          test -x "$linker"
-          target_env=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
-          export "CARGO_TARGET_${target_env}_LINKER=$linker"
-          cargo build --release --locked --target ${{ matrix.target }}
-          file target/${{ matrix.target }}/release/sober-chess
-
   # lab/ compiles the same src/ files to WebAssembly with the `sober_lab` hooks
   # switched on, so an engine change can break it without breaking the engine.
   lab:

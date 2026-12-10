@@ -1,5 +1,4 @@
-# Builds Linux, Windows and macOS binaries (Android is on request: see
-# android.yml) and publishes a GitHub release
+# Builds Linux, Windows and macOS binaries and publishes a GitHub release
 # whenever a version tag is pushed:
 #
 #   1. bump `version` in Cargo.toml, write docs/releases/v<version>.md (the
