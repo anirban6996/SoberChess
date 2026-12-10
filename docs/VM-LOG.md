@@ -140,3 +140,7 @@ then the whole stack against `master`, 2 h limit each:
 **Queue 3** (tmux `queue3`, started 10:54 UTC; waits for `queue2`):
 `tt-replace` (depth- and generation-preferred table replacement) vs
 `lazy-smp`, 2 h limit.
+
+**Queue 4** (tmux `queue4`, started 11:35 UTC; waits for `queue3`):
+`search-unmake` (the search on make/unmake) vs `see`, non-regression,
+3 h limit. It searches the identical tree, so only speed can change.
