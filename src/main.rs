@@ -1,6 +1,7 @@
 mod bench;
 mod bitboard;
 mod board;
+mod datagen;
 mod eval;
 mod movegen;
 mod moves;
@@ -31,9 +32,53 @@ fn main() -> io::Result<()> {
             bench::run(depth);
             Ok(())
         }
+        Some("datagen") => datagen::run(&parse_datagen(&args[1..])),
         Some(other) => {
-            eprintln!("unknown command '{other}' (expected nothing, 'uci' or 'bench [depth]')");
+            eprintln!(
+                "unknown command '{other}' (expected nothing, 'uci', 'bench [depth]' or 'datagen ...')"
+            );
             std::process::exit(2);
         }
     }
+}
+
+const DATAGEN_USAGE: &str =
+    "usage: sober-chess datagen <games> <out-file> [nodes=5000] [threads=1] [seed=N]";
+
+/// `datagen <games> <out-file>`, then optional `key=value` settings.
+fn parse_datagen(args: &[String]) -> datagen::Settings {
+    let fail = |message: &str| -> ! {
+        eprintln!("{message}\n{DATAGEN_USAGE}");
+        std::process::exit(2);
+    };
+    let (Some(games), Some(out)) = (args.first(), args.get(1)) else {
+        fail("missing arguments");
+    };
+    let mut settings = datagen::Settings {
+        games: games
+            .parse()
+            .unwrap_or_else(|_| fail("games must be a number")),
+        out: out.clone(),
+        // origin: guess — from the plan in TODO.md; more nodes = better labels, slower.
+        nodes: 5_000,
+        threads: 1,
+        seed: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    };
+    for arg in &args[2..] {
+        let Some((key, value)) = arg.split_once('=') else {
+            fail(&format!("expected key=value, got '{arg}'"));
+        };
+        let number: u64 = value
+            .parse()
+            .unwrap_or_else(|_| fail(&format!("'{key}' must be a number")));
+        match key {
+            "nodes" => settings.nodes = number.max(1),
+            "threads" => settings.threads = (number as usize).max(1),
+            "seed" => settings.seed = number,
+            _ => fail(&format!("unknown setting '{key}'")),
+        }
+    }
+    settings
 }
