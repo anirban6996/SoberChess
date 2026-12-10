@@ -257,6 +257,7 @@ impl Board {
     /// the bitboards with the grid, or a side without exactly one king. The
     /// search calls it at every node in debug builds (`cargo test` without
     /// `--release`), so a make/unmake mistake is caught where it happens.
+    #[cfg(debug_assertions)]
     pub fn assert_consistent(&self) {
         let mut pieces = [[0; 6]; 2];
         for (square, piece) in self.grid.iter().enumerate() {
