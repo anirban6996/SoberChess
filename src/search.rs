@@ -90,6 +90,13 @@ const RFP_MARGIN: i32 = 100;
 /// origin: guess. To be tuned by SPRT.
 const RFP_MAX_DEPTH: i32 = 6;
 
+/// Futility pruning: at depth `d`, a quiet move is skipped when the static
+/// evaluation plus `d × FUTILITY_MARGIN` is still no better than alpha.
+/// origin: guess — a bit more than a pawn per remaining ply. To be tuned by SPRT.
+const FUTILITY_MARGIN: i32 = 150;
+/// origin: guess. To be tuned by SPRT.
+const FUTILITY_MAX_DEPTH: i32 = 3;
+
 /// Aspiration windows: from this depth on, each iteration starts with a
 /// window this wide on either side of the previous iteration's score.
 /// origin: guess. To be tuned by SPRT.
@@ -449,6 +456,24 @@ impl Searcher {
                 continue;
             };
             legal_moves += 1;
+            let quiet = !is_tactical(board, m);
+            let checks = gives_check(&child);
+
+            // Futility pruning: near the leaves, a quiet move can't lift a
+            // position that's this far below alpha, so don't search it. The
+            // first move is always searched, so the node keeps a real score.
+            if zero_window
+                && legal_moves > 1
+                && !in_check
+                && quiet
+                && !checks
+                && depth <= FUTILITY_MAX_DEPTH
+                && alpha.abs() < MATE_BOUND
+                && static_eval + FUTILITY_MARGIN * depth <= alpha
+            {
+                lab!(note("futility prune"));
+                continue;
+            }
 
             self.path.push(board.hash);
             let score = if legal_moves == 1 {
@@ -461,9 +486,9 @@ impl Searcher {
                 let reduce = depth >= LMR_MIN_DEPTH
                     && legal_moves > LMR_FULL_DEPTH_MOVES
                     && !in_check
-                    && !is_tactical(board, m)
+                    && quiet
                     && !self.killers[ply].contains(&Some(m))
-                    && !gives_check(&child);
+                    && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
                     lab!(edge(m, scores[i], "reduced"));
