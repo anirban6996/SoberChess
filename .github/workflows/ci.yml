@@ -65,7 +65,7 @@ jobs:
       - name: Bench
         run: cargo run --release --locked -- bench 5
 
-  # Cross-compiles for Android (DroidFish and other Android chess apps) with
+  # Cross-compiles for Android arm64 (DroidFish and other chess apps) with
   # the NDK that GitHub's Ubuntu runners come with. Build only: the binary
   # can't run here.
   android:
@@ -77,8 +77,6 @@ jobs:
         include:
           - target: aarch64-linux-android
             clang: aarch64-linux-android24-clang
-          - target: armv7-linux-androideabi
-            clang: armv7a-linux-androideabi24-clang
     steps:
       - uses: actions/checkout@v7
 
