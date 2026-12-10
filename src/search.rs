@@ -189,10 +189,15 @@ impl Searcher {
             .unwrap_or(MAX_PLY as i32 - 1)
             .clamp(1, MAX_PLY as i32 - 1);
 
+        // Nodes searched by the first iteration, to measure how fast iterations
+        // grow and so predict how long the next one will take.
+        let mut first_nodes = 0;
         for depth in 1..=max_depth {
             if depth == 2 {
                 self.node_limit = handicap_limit;
             }
+            let iteration_start = self.start.elapsed();
+            let nodes_before = self.nodes;
             self.seldepth = 0;
             lab!(iteration(depth));
             let score = self.negamax(board, depth, -INFINITY, INFINITY, 0);
@@ -216,10 +221,23 @@ impl Searcher {
                 pv: self.pv[0].clone(),
             });
 
-            let out_of_time = self
-                .budget
-                .soft
-                .is_some_and(|soft| self.start.elapsed() >= soft);
+            let elapsed = self.start.elapsed();
+            let iteration_nodes = self.nodes - nodes_before;
+            if depth == 1 {
+                first_nodes = iteration_nodes;
+            }
+            let growth = time::iteration_growth(first_nodes, iteration_nodes, depth as u32 - 1);
+            let out_of_time = self.budget.soft.is_some_and(|soft| {
+                elapsed >= soft
+                    || (self.budget.predict
+                        && depth > 1
+                        && !time::next_iteration_fits(
+                            soft,
+                            elapsed,
+                            elapsed - iteration_start,
+                            growth,
+                        ))
+            });
             let only_move = root_moves.len() == 1 && self.budget.soft.is_some();
             let mate_found = score.abs() >= MATE_BOUND && depth >= MATE - score.abs();
             if out_of_time || only_move || (mate_found && !limits.infinite) {

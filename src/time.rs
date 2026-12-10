@@ -69,12 +69,17 @@ impl Limits {
 pub struct TimeBudget {
     pub soft: Option<Duration>,
     pub hard: Option<Duration>,
+    /// Stop before `soft` when the next iteration is predicted not to fit.
+    /// Off for `go movetime`: that time is given for this move only, so
+    /// saving it gains nothing, while an unfinished iteration still helps.
+    pub predict: bool,
 }
 
 impl TimeBudget {
     pub const UNLIMITED: TimeBudget = TimeBudget {
         soft: None,
         hard: None,
+        predict: false,
     };
 }
 
@@ -87,6 +92,7 @@ pub fn plan(limits: &Limits, side: Color) -> TimeBudget {
         return TimeBudget {
             soft: Some(t),
             hard: Some(t),
+            predict: false,
         };
     }
 
@@ -109,12 +115,69 @@ pub fn plan(limits: &Limits, side: Color) -> TimeBudget {
     TimeBudget {
         soft: Some(Duration::from_millis(soft)),
         hard: Some(Duration::from_millis(hard)),
+        predict: true,
     }
+}
+
+/// Whether to start another iteration: only if it's predicted to finish
+/// before `soft`. Starting one that can't finish wastes the time until `hard`.
+///
+/// The prediction: the next iteration takes `last_iteration × growth`, where
+/// `growth` is how many times more nodes each iteration searched than the one
+/// before, on average (see `iteration_growth`).
+/// origin: derived — no tuned constants; the growth is measured every move.
+pub fn next_iteration_fits(
+    soft: Duration,
+    elapsed: Duration,
+    last_iteration: Duration,
+    growth: f64,
+) -> bool {
+    let predicted = last_iteration.as_secs_f64() * growth;
+    elapsed.as_secs_f64() + predicted <= soft.as_secs_f64()
+}
+
+/// Average growth in nodes per iteration from the first iteration to the
+/// last: the geometric mean, `(last / first)^(1 / steps)`.
+///
+/// Not just `last / previous`: with a warm hash table the early iterations are
+/// almost free (the table already holds their results), and then the first
+/// new depth costs the full amount. A two-iteration ratio would then swing
+/// from about 1x (start an iteration that can't finish) to 100x+ (stop at
+/// once); the average over all iterations swings much less.
+pub fn iteration_growth(first_nodes: u64, last_nodes: u64, steps: u32) -> f64 {
+    let ratio = last_nodes.max(1) as f64 / first_nodes.max(1) as f64;
+    ratio.powf(1.0 / steps.max(1) as f64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_iteration_prediction() {
+        let ms = Duration::from_millis;
+        // Last iteration took 300 ms and iterations grow 3x, so the next should
+        // take about 900 ms: 500 + 900 > 1000, don't start it.
+        assert!(!next_iteration_fits(ms(1000), ms(500), ms(300), 3.0));
+        // Same growth, but only 50 ms in: 50 + 900 <= 1000, start it.
+        assert!(next_iteration_fits(ms(1000), ms(50), ms(300), 3.0));
+    }
+
+    #[test]
+    fn growth_is_the_average_per_iteration() {
+        // 100 -> 10,000 nodes over 2 steps: 10x per iteration.
+        assert!((iteration_growth(100, 10_000, 2) - 10.0).abs() < 1e-9);
+        // Zero nodes or zero steps don't divide by zero.
+        assert!(iteration_growth(0, 0, 0).is_finite());
+    }
+
+    #[test]
+    fn movetime_is_used_in_full() {
+        let limits = Limits::parse(&["movetime", "1000"]);
+        assert!(!plan(&limits, Color::White).predict);
+        let limits = Limits::parse(&["wtime", "60000"]);
+        assert!(plan(&limits, Color::White).predict);
+    }
 
     #[test]
     fn parses_go_arguments() {
