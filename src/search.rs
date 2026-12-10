@@ -352,6 +352,8 @@ impl Searcher {
         if self.should_stop() {
             return 0;
         }
+        #[cfg(debug_assertions)]
+        board.assert_consistent();
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
 
@@ -616,6 +618,8 @@ impl Searcher {
         if self.should_stop() {
             return 0;
         }
+        #[cfg(debug_assertions)]
+        board.assert_consistent();
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY - 1 {
@@ -929,6 +933,29 @@ mod tests {
         assert!(searcher.is_draw(&board));
         searcher.path.remove(0);
         assert!(!searcher.is_draw(&board));
+    }
+
+    /// In debug builds every node checks the board (`assert_consistent`), so
+    /// this walks a few thousand nodes of tricky positions through make/unmake
+    /// with that check on. (`cargo test` without `--release` runs it fully.)
+    #[test]
+    fn search_keeps_the_board_consistent() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "4k3/1P6/8/3pP3/8/8/5p2/4K1N1 w - d6 0 40",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ] {
+            let board = Board::from_fen(fen).unwrap();
+            let before = board.clone();
+            let mut searcher = Searcher::new(4, Arc::new(AtomicBool::new(false)));
+            let limits = Limits {
+                nodes: Some(20_000),
+                ..Limits::default()
+            };
+            assert!(searcher.search(&board, &[], &limits, |_| {}).is_some());
+            assert_eq!(board, before);
+        }
     }
 
     #[test]

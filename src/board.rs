@@ -253,6 +253,27 @@ impl Board {
 
     /// Hash computed from scratch. `make_move` updates `hash` incrementally;
     /// this is the reference it must agree with.
+    /// Panics if the board's parts disagree: the hash with a full recompute,
+    /// the bitboards with the grid, or a side without exactly one king. The
+    /// search calls it at every node in debug builds (`cargo test` without
+    /// `--release`), so a make/unmake mistake is caught where it happens.
+    pub fn assert_consistent(&self) {
+        let mut pieces = [[0; 6]; 2];
+        for (square, piece) in self.grid.iter().enumerate() {
+            if let Some(p) = piece {
+                pieces[p.color.index()][p.kind.index()] |= 1u64 << square;
+            }
+        }
+        assert_eq!(self.pieces, pieces, "bitboards vs grid: {}", self.to_fen());
+        for color in 0..2 {
+            let all = pieces[color].iter().fold(0, |a, b| a | b);
+            assert_eq!(self.colors[color], all, "colors vs grid: {}", self.to_fen());
+            let kings = pieces[color][PieceType::King.index()].count_ones();
+            assert_eq!(kings, 1, "king count: {}", self.to_fen());
+        }
+        assert_eq!(self.hash, self.compute_hash(), "hash: {}", self.to_fen());
+    }
+
     pub fn compute_hash(&self) -> u64 {
         let mut hash = 0;
         for (square, piece) in self.grid.iter().enumerate() {
