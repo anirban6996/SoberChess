@@ -25,7 +25,7 @@ use crate::movegen::{
     captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, try_move,
 };
 use crate::moves::{Move, MoveFlag};
-use crate::piece::PieceType;
+use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
 use crate::tt::{Bound, TranspositionTable};
@@ -72,6 +72,29 @@ macro_rules! lab {
 
 // origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
 // real evaluation, with room below MATE for MAX_PLY mate distances.
+/// Null-move pruning: how many plies shallower the search after a null move
+/// is than a normal reply would be.
+/// origin: copied — R = 2, the reduction Donninger recommended ("Null Move and
+/// Deep Search", ICCA Journal, 1993). To be tuned by SPRT.
+const NULL_MOVE_REDUCTION: i32 = 2;
+/// Only try a null move when the reduced search still reaches depth 0 or more
+/// (`depth - 1 - R >= 0`); below that it would only be a quiescence search.
+/// origin: derived — from NULL_MOVE_REDUCTION.
+const NULL_MOVE_MIN_DEPTH: i32 = NULL_MOVE_REDUCTION + 1;
+
+/// Late move reductions: moves this far down the ordered list are searched
+/// shallower first. Moves before it (the hash move, captures, killers and the
+/// best-scoring quiet moves) always get the full depth.
+/// origin: guess. To be tuned by SPRT.
+const LMR_FULL_DEPTH_MOVES: usize = 3;
+/// How many plies shallower a late move is searched at first.
+/// origin: guess — the smallest reduction. To be tuned by SPRT.
+const LMR_REDUCTION: i32 = 1;
+/// Only reduce when the reduced search still has a ply of its own left:
+/// `depth - 1 - LMR_REDUCTION >= 1`.
+/// origin: derived — from LMR_REDUCTION.
+const LMR_MIN_DEPTH: i32 = LMR_REDUCTION + 2;
+
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
 /// Score for delivering mate right now; mate in N plies scores `MATE - N`.
@@ -94,6 +117,9 @@ pub struct Searcher {
     tt: TranspositionTable,
     /// Two quiet moves per ply that recently caused a beta cutoff.
     killers: [[Option<Move>; 2]; MAX_PLY],
+    /// `null_moves[ply]`: the move made at `ply` on the current line is a null
+    /// move. Stops two null moves in a row.
+    null_moves: [bool; MAX_PLY],
     /// Cutoff counts for quiet moves, indexed `[from][to]`.
     history: Box<[[i32; 64]; 64]>,
     /// Triangular principal-variation table: `pv[ply]` is the best line from `ply`.
@@ -120,6 +146,7 @@ impl Searcher {
         Searcher {
             tt: TranspositionTable::new(hash_megabytes),
             killers: [[None; 2]; MAX_PLY],
+            null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
             path: Vec::new(),
@@ -305,6 +332,45 @@ impl Searcher {
             }
         }
 
+        // Null-move pruning: let the opponent move twice in a row. If we're still
+        // above beta after a shallower search, a real move would almost surely
+        // be too, so skip this node. Not when in check (passing would be
+        // illegal), not in full-window nodes (their exact score matters), not
+        // right after another null move, and not with only pawns left, where
+        // being forced to move can be the problem (zugzwang).
+        let zero_window = beta - alpha == 1;
+        if zero_window
+            && !in_check
+            && depth >= NULL_MOVE_MIN_DEPTH
+            && !self.null_move_at(ply.wrapping_sub(1))
+            && beta.abs() < MATE_BOUND
+            && has_pieces(board, board.side)
+            && self.evaluate(board) >= beta
+        {
+            let mut child = board.clone();
+            child.make_null_move();
+            lab!(note("null move"));
+            self.path.push(board.hash);
+            self.null_moves[ply] = true;
+            let score = -self.negamax(
+                &child,
+                depth - 1 - NULL_MOVE_REDUCTION,
+                -beta,
+                -beta + 1,
+                ply + 1,
+            );
+            self.null_moves[ply] = false;
+            self.path.pop();
+            if self.stopped {
+                return 0;
+            }
+            if score >= beta {
+                lab!(note("null-move cutoff"));
+                // A mate found after passing isn't a real mate.
+                return if score >= MATE_BOUND { beta } else { score };
+            }
+        }
+
         let mut moves = generate_pseudo_legal_moves(board);
         let mut scores: Vec<i32> = moves
             .iter()
@@ -329,9 +395,32 @@ impl Searcher {
                 lab!(edge(m, scores[i], "full window"));
                 -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
             } else {
-                // Zero-window search: just prove the move is no better than alpha.
-                lab!(edge(m, scores[i], "zero window"));
-                let probe = -self.negamax(&child, depth - 1, -alpha - 1, -alpha, ply + 1);
+                // Late move reduction: a quiet move this late in the ordering
+                // rarely beats alpha, so try it shallower first. Not for
+                // captures, promotions, killers, checks, or when in check.
+                let reduce = depth >= LMR_MIN_DEPTH
+                    && legal_moves > LMR_FULL_DEPTH_MOVES
+                    && !in_check
+                    && !is_tactical(board, m)
+                    && !self.killers[ply].contains(&Some(m))
+                    && !gives_check(&child);
+                let mut probe = alpha + 1;
+                if reduce {
+                    lab!(edge(m, scores[i], "reduced"));
+                    probe = -self.negamax(
+                        &child,
+                        depth - 1 - LMR_REDUCTION,
+                        -alpha - 1,
+                        -alpha,
+                        ply + 1,
+                    );
+                }
+                // Zero-window search: just prove the move is no better than
+                // alpha. Skipped if the reduced search already did.
+                if probe > alpha {
+                    lab!(edge(m, scores[i], "zero window"));
+                    probe = -self.negamax(&child, depth - 1, -alpha - 1, -alpha, ply + 1);
+                }
                 if probe > alpha && probe < beta {
                     lab!(edge(m, scores[i], "re-search"));
                     -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
@@ -466,6 +555,12 @@ impl Searcher {
 
     /// 50-move rule, repetition (one repeat counts, which is standard inside a
     /// search) and insufficient material.
+    /// Whether the move made at `ply` was a null move. `usize::MAX` (the root's
+    /// parent) is never one.
+    fn null_move_at(&self, ply: usize) -> bool {
+        self.null_moves.get(ply).copied().unwrap_or(false)
+    }
+
     fn is_draw(&self, board: &Board) -> bool {
         if board.is_insufficient_material() {
             return true;
@@ -546,6 +641,25 @@ fn pick_next(moves: &mut [Move], scores: &mut [i32], index: usize) {
 
 /// Mate scores are stored relative to the node (not the root), so they stay
 /// correct when the same position is reached at a different ply.
+/// Whether the move that led to `child` gives check.
+fn gives_check(child: &Board) -> bool {
+    in_check(child, child.side)
+}
+
+/// Whether `side` has a knight, bishop, rook or queen: with only pawns (and
+/// the king), passing can be better than any move, so null moves are unsafe.
+fn has_pieces(board: &Board, side: Color) -> bool {
+    let p = &board.pieces[side.index()];
+    [
+        PieceType::Knight,
+        PieceType::Bishop,
+        PieceType::Rook,
+        PieceType::Queen,
+    ]
+    .iter()
+    .any(|&kind| p[kind.index()] != 0)
+}
+
 fn score_to_tt(score: i32, ply: usize) -> i32 {
     if score >= MATE_BOUND {
         score + ply as i32

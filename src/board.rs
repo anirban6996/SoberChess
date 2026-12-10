@@ -330,6 +330,20 @@ impl Board {
         self.hash ^= KEYS.black_to_move;
     }
 
+    /// Passes the turn without moving: for null-move pruning in the search.
+    /// Not a legal chess move, so never used outside the search tree.
+    pub fn make_null_move(&mut self) {
+        if let Some(ep) = self.en_passant.take() {
+            self.hash ^= KEYS.en_passant_file[ep % 8];
+        }
+        // Resetting the clock stops the repetition check from looking back
+        // past the null move: a position before it can't be repeated by a
+        // line that skipped a turn.
+        self.halfmove_clock = 0;
+        self.side = self.side.opposite();
+        self.hash ^= KEYS.black_to_move;
+    }
+
     /// Plays `m` on this board and returns what `unmake` needs to take it back.
     /// The move must be pseudo-legal; it may leave the mover in check (the
     /// caller tests that, then unmakes).
@@ -461,6 +475,17 @@ impl fmt::Display for Board {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn null_move_keeps_the_hash_consistent() {
+        let fen = "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 2";
+        let mut board = super::Board::from_fen(fen).unwrap();
+        let side = board.side;
+        board.make_null_move();
+        assert_eq!(board.side, side.opposite());
+        assert_eq!(board.en_passant, None);
+        assert_eq!(board.hash, board.compute_hash());
+    }
+
     use super::*;
 
     #[test]
