@@ -16,7 +16,7 @@ use crate::eval::evaluate;
 use crate::movegen::{legal_moves, perft, perft_unmake, try_move};
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
-use crate::time::Limits;
+use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
 
 const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
 const ENGINE_AUTHOR: &str = "Anirban Bose";
@@ -93,6 +93,7 @@ struct Engine {
     skill_level: u32,
     limit_strength: bool,
     elo: u32,
+    move_overhead: u64,
 }
 
 impl Engine {
@@ -107,6 +108,7 @@ impl Engine {
             out,
             skill_level: MAX_LEVEL,
             limit_strength: false,
+            move_overhead: MOVE_OVERHEAD_MS,
             elo: MAX_ELO,
         }
     }
@@ -141,6 +143,12 @@ impl Engine {
                     &self.out,
                     format!(
                         "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
+                    ),
+                );
+                send(
+                    &self.out,
+                    format!(
+                        "option name Move Overhead type spin default {MOVE_OVERHEAD_MS} min 0 max {MAX_MOVE_OVERHEAD_MS}"
                     ),
                 );
                 send(
@@ -239,6 +247,13 @@ impl Engine {
                     format!("info string error: bad Skill Level '{value}'"),
                 ),
             },
+            "move overhead" => match value.parse::<u64>() {
+                Ok(ms) => self.move_overhead = ms.min(MAX_MOVE_OVERHEAD_MS),
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad Move Overhead '{value}'"),
+                ),
+            },
             "uci_limitstrength" => {
                 self.limit_strength = value.eq_ignore_ascii_case("true");
                 self.apply_strength();
@@ -257,7 +272,8 @@ impl Engine {
         }
     }
 
-    fn start_search(&mut self, limits: Limits) {
+    fn start_search(&mut self, mut limits: Limits) {
+        limits.move_overhead = Some(self.move_overhead);
         let mut searcher = self.searcher.take().expect("no search running");
         let board = self.position.board.clone();
         let history = self.position.history.clone();
@@ -480,6 +496,7 @@ mod tests {
         let out = session("uci\n");
         assert!(out.contains("option name Skill Level type spin default 20 min 1 max 20"));
         assert!(out.contains("option name UCI_LimitStrength type check default false"));
+        assert!(out.contains("option name Move Overhead type spin default 30 min 0 max 5000"));
         assert!(out.contains("option name UCI_Elo type spin"));
 
         // The weakest level still finishes depth 1 and plays a legal move,
