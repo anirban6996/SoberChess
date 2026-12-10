@@ -13,7 +13,7 @@
 //! origin: algorithm — the XOR check is the published technique; the bit
 //! layout below is our own.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::moves::{Move, MoveFlag};
 use crate::piece::PieceType;
@@ -44,11 +44,19 @@ pub struct Entry {
 //   40..42  bound
 //   42      the move field holds a move
 //   43      the slot is in use
+//   44..50  the search (generation) that stored it, modulo 64
 const SCORE_SHIFT: u32 = 16;
 const DEPTH_SHIFT: u32 = 32;
 const BOUND_SHIFT: u32 = 40;
 const HAS_MOVE: u64 = 1 << 42;
 const OCCUPIED: u64 = 1 << 43;
+const GENERATION_SHIFT: u32 = 44;
+const GENERATION_MASK: u64 = 63;
+
+/// A new result for a different position replaces an entry from the current
+/// search only if it's at most this many plies shallower.
+/// origin: guess. To be tuned by SPRT.
+const REPLACE_DEPTH_SLACK: i32 = 2;
 
 struct Slot {
     check: AtomicU64,
@@ -57,6 +65,9 @@ struct Slot {
 
 pub struct TranspositionTable {
     slots: Box<[Slot]>,
+    /// Counts searches (modulo 64), so entries left by earlier searches can
+    /// be told apart and replaced first.
+    generation: AtomicU8,
 }
 
 impl TranspositionTable {
@@ -76,7 +87,17 @@ impl TranspositionTable {
                     data: AtomicU64::new(0),
                 })
                 .collect(),
+            generation: AtomicU8::new(0),
         }
+    }
+
+    /// Called once at the start of every search (by the main thread only).
+    pub fn new_search(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed) as u64 & GENERATION_MASK
     }
 
     fn slot(&self, key: u64) -> &Slot {
@@ -94,12 +115,27 @@ impl TranspositionTable {
         Some(unpack(key, data))
     }
 
-    /// Always-replace scheme, except that a move from an earlier search of the
-    /// same position is kept when the new result has none.
+    /// Which result to keep when two positions share a slot: the new one,
+    /// unless the old one is from this search, about another position, and
+    /// clearly deeper (so it saved more work) and the new one isn't exact.
+    /// The same position is always updated, keeping its old move when the new
+    /// result has none.
     pub fn store(&self, key: u64, depth: i32, score: i32, bound: Bound, best_move: Option<Move>) {
-        let best_move = best_move.or_else(|| self.probe(key).and_then(|e| e.best_move));
-        let data = pack(depth, score, bound, best_move);
         let slot = self.slot(key);
+        let old = slot.data.load(Ordering::Relaxed);
+        let same_position = old & OCCUPIED != 0 && slot.check.load(Ordering::Relaxed) ^ old == key;
+        let generation = self.generation();
+        if !same_position
+            && old & OCCUPIED != 0
+            && (old >> GENERATION_SHIFT) & GENERATION_MASK == generation
+            && bound != Bound::Exact
+            && depth + REPLACE_DEPTH_SLACK < unpack(key, old).depth
+        {
+            return;
+        }
+        let best_move =
+            best_move.or_else(|| same_position.then(|| unpack(key, old).best_move).flatten());
+        let data = pack(depth, score, bound, best_move) | generation << GENERATION_SHIFT;
         slot.data.store(data, Ordering::Relaxed);
         slot.check.store(key ^ data, Ordering::Relaxed);
     }
@@ -196,6 +232,34 @@ fn unpack_move(bits: u16) -> Move {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_entries_survive_shallow_ones_until_the_next_search() {
+        let tt = TranspositionTable::new(1);
+        let slots = tt.slots.len() as u64;
+        let (a, b) = (5, 5 + slots); // different positions, same slot
+        tt.new_search();
+        tt.store(a, 10, 50, Bound::Lower, None);
+        // Shallower, not exact: the deep entry stays.
+        tt.store(b, 3, 70, Bound::Upper, None);
+        assert_eq!(tt.probe(a).map(|e| e.depth), Some(10));
+        assert_eq!(tt.probe(b), None);
+        // Within the slack: replaced.
+        tt.store(b, 8, 70, Bound::Upper, None);
+        assert_eq!(tt.probe(b).map(|e| e.depth), Some(8));
+        // The same position is always updated, even shallower.
+        tt.store(b, 1, 20, Bound::Lower, None);
+        assert_eq!(tt.probe(b).map(|e| (e.depth, e.score)), Some((1, 20)));
+        // An exact result always goes in.
+        tt.store(a, 10, 50, Bound::Lower, None);
+        tt.store(b, 0, 5, Bound::Exact, None);
+        assert_eq!(tt.probe(b).map(|e| e.bound), Some(Bound::Exact));
+        // In the next search, the old deep entry gives way.
+        tt.store(a, 20, 50, Bound::Lower, None);
+        tt.new_search();
+        tt.store(b, 1, 5, Bound::Upper, None);
+        assert_eq!(tt.probe(b).map(|e| e.depth), Some(1));
+    }
 
     #[test]
     fn entries_round_trip() {

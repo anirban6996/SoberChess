@@ -235,6 +235,9 @@ impl Searcher {
         };
         self.nodes = 0;
         self.published_nodes = 0;
+        if !self.is_helper {
+            self.tt.new_search();
+        }
         self.stopped = false;
         self.killers = [[None; 2]; MAX_PLY];
         self.age_history();
