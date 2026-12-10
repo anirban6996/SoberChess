@@ -1,8 +1,9 @@
 # Builds Linux, Windows, macOS and Android binaries and publishes a GitHub release
 # whenever a version tag is pushed:
 #
-#   1. bump `version` in Cargo.toml and commit
-#   2. git tag v0.2.0 && git push origin v0.2.0
+#   1. bump `version` in Cargo.toml, write docs/releases/v<version>.md (the
+#      release notes), and merge that through a pull request
+#   2. git tag v<version> on the merge commit && git push origin v<version>
 #
 # The tag must match the Cargo.toml version or the release is refused.
 name: Release
@@ -124,6 +125,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For the release notes in docs/releases/<tag>.md.
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -137,8 +141,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Hand-written notes if docs/releases/<tag>.md exists, with
+          # GitHub's list of merged pull requests added below them.
+          notes=(--generate-notes)
+          if [ -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
+            notes+=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "SoberChess $GITHUB_REF_NAME" \
-            --generate-notes \
+            "${notes[@]}" \
             --verify-tag

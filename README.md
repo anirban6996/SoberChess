@@ -158,19 +158,20 @@ The suite covers:
   errors, all tests (including the match against a random mover), a short
   bench, and the lab build. The tests also run on Windows and macOS.
 - **Releases** (`.github/workflows/release.yml`) run when a `v*` tag is pushed.
-  They test, build the three binaries, and publish a GitHub release with
-  generated notes. To cut one:
+  They test, build the Linux, Windows, macOS and Android binaries, and publish
+  a GitHub release with the notes from `docs/releases/v<version>.md` (plus
+  GitHub's list of merged pull requests). To cut one:
 
   `master` only takes pull requests, so the version bump goes through one:
 
   ```sh
-  # bump version in Cargo.toml (e.g. 0.2.0), then:
+  # bump version in Cargo.toml (e.g. 0.1.2) and write docs/releases/v0.1.2.md, then:
   cargo build                  # updates Cargo.lock
-  git switch -c release-v0.2.0
-  git commit -am "Release v0.2.0"
-  git push -u origin release-v0.2.0   # open a PR, merge it
+  git switch -c release-v0.1.2
+  git commit -am "Release v0.1.2"
+  git push -u origin release-v0.1.2   # open a PR, merge it
   git switch master && git pull
-  git tag v0.2.0 && git push origin v0.2.0
+  git tag -a v0.1.2 -m "SoberChess 0.1.2" && git push origin v0.1.2
   ```
 
   The workflow refuses to publish if the tag doesn't match the `Cargo.toml`
