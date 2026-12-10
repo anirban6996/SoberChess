@@ -16,10 +16,10 @@ Order: 0 → 1 → 2 → 3 → 4 → 5. Each step's tools feed the next.
 
 ## 0. SPRT script
 
-- [ ] `scripts/sprt.sh <base-ref>`: build the base in a `git worktree` and the
+- [x] `scripts/sprt.sh <base-ref>`: build the base in a `git worktree` and the
   working tree, then run fastchess with fixed settings. Replaces the
   copy-paste recipe in docs/TOOLS.md.
-- [ ] Two modes: **gain** (`elo0=0 elo1=5`) for strength changes, and
+- [x] Two modes: **gain** (`elo0=0 elo1=5`) for strength changes, and
   **non-regression** (`elo0=-5 elo1=0`) for refactors that shouldn't change
   play.
 - [ ] Re-run `scripts/elo.sh` after each batch of improvements, and
@@ -27,6 +27,13 @@ Order: 0 → 1 → 2 → 3 → 4 → 5. Each step's tools feed the next.
   full-strength search.
 
 ## 1. Time management and search
+
+### Bugs
+
+- [ ] fastchess warns "Bestmove does not match beginning of last PV": the
+  move played isn't the first move of the last `info ... pv` line. Seen at
+  1+0.01 (2026-12-10); probably the PV reported from a search stopped
+  partway.
 
 ### Time management (found while testing, 2026-12-09)
 
