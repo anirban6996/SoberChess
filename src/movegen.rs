@@ -243,7 +243,7 @@ pub fn is_tactical(board: &Board, m: Move) -> bool {
 }
 
 /// `perft` with make/unmake on one board instead of a copy per move. Same
-/// counts; compare their speed with `go perft` and `go perft-unmake`.
+/// counts; compare their speed with `go perft` and `go perft-copy`.
 pub fn perft_unmake(board: &mut Board, depth: u32) -> u64 {
     if depth == 0 {
         return 1;
