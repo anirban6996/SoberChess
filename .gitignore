@@ -57,3 +57,6 @@ Thumbs.db
 
 # --- Python ---
 __pycache__/
+
+# --- Training data (sober-chess datagen) ---
+/data/
