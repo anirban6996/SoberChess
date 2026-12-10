@@ -97,6 +97,27 @@ pub struct Board {
     pub hash: u64,
 }
 
+/// What `make` saves so `unmake` can restore the board exactly: the parts of
+/// the old position that the move itself doesn't tell you.
+///
+/// Whose turn it was, and the move number, are worked out instead: the side
+/// just flips back, and the move number only went up after a Black move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Undo {
+    /// The piece the move took. After the move, its square shows the mover,
+    /// so nothing else remembers it. For en passant, the pawn taken.
+    pub captured: Option<Piece>,
+    /// Can't be worked out: a king that left e1 and came back has lost its
+    /// rights, but the position looks the same as before.
+    pub castling: CastlingRights,
+    /// Can't be worked out: any move clears it, and only the move before set it.
+    pub en_passant: Option<usize>,
+    /// Can't be worked out: a capture or pawn move resets it to 0.
+    pub halfmove_clock: u32,
+    /// Cheaper to save (8 bytes) than to undo every XOR.
+    pub hash: u64,
+}
+
 impl Board {
     pub fn starting_position() -> Board {
         Board::from_fen(START_FEN).expect("start FEN is valid")
@@ -307,6 +328,70 @@ impl Board {
         }
         self.side = self.side.opposite();
         self.hash ^= KEYS.black_to_move;
+    }
+
+    /// Plays `m` on this board and returns what `unmake` needs to take it back.
+    /// The move must be pseudo-legal; it may leave the mover in check (the
+    /// caller tests that, then unmakes).
+    pub fn make(&mut self, m: Move) -> Undo {
+        let captured = match m.flag {
+            MoveFlag::EnPassant => Some(Piece::new(PieceType::Pawn, self.side.opposite())),
+            _ => self.grid[m.to],
+        };
+        let undo = Undo {
+            captured,
+            castling: self.castling,
+            en_passant: self.en_passant,
+            halfmove_clock: self.halfmove_clock,
+            hash: self.hash,
+        };
+        self.make_move(m);
+        undo
+    }
+
+    /// Takes back `m`, which must be the last move made with `make`, and
+    /// leaves the board exactly as it was before (the tests compare every field).
+    pub fn unmake(&mut self, m: Move, undo: Undo) {
+        // The side that made the move.
+        self.side = self.side.opposite();
+        if self.side == Color::Black {
+            self.fullmove_number -= 1;
+        }
+
+        // The mover goes back; a promoted piece turns back into a pawn.
+        let placed = self
+            .remove_piece(m.to)
+            .expect("unmake: no piece on to-square");
+        let actor = match m.flag {
+            MoveFlag::Promotion(_) => Piece::new(PieceType::Pawn, self.side),
+            _ => placed,
+        };
+        self.put_piece(actor, m.from);
+
+        match m.flag {
+            MoveFlag::EnPassant => {
+                // The taken pawn was beside the mover's start, not on `m.to`.
+                let victim_square = match self.side {
+                    Color::White => m.to + 8,
+                    Color::Black => m.to - 8,
+                };
+                self.put_piece(undo.captured.expect("en passant victim"), victim_square);
+            }
+            MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 1, m.from + 3),
+            MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 1, m.from - 4),
+            _ => {
+                if let Some(piece) = undo.captured {
+                    self.put_piece(piece, m.to);
+                }
+            }
+        }
+
+        self.castling = undo.castling;
+        self.en_passant = undo.en_passant;
+        self.halfmove_clock = undo.halfmove_clock;
+        // put_piece and remove_piece XORed the hash on the way; the saved
+        // value replaces all of that.
+        self.hash = undo.hash;
     }
 
     fn move_castling_rook(&mut self, from: usize, to: usize) {

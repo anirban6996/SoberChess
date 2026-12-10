@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::board::Board;
 use crate::eval::evaluate;
-use crate::movegen::{legal_moves, perft, try_move};
+use crate::movegen::{legal_moves, perft, perft_unmake, try_move};
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
 use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
@@ -180,7 +180,8 @@ impl Engine {
             "go" => {
                 self.stop_search();
                 match args {
-                    ["perft", depth, ..] => self.perft_divide(depth),
+                    ["perft", depth, ..] => self.perft_divide(depth, true),
+                    ["perft-copy", depth, ..] => self.perft_divide(depth, false),
                     _ => self.start_search(Limits::parse(args)),
                 }
             }
@@ -310,8 +311,10 @@ impl Engine {
         }
     }
 
-    /// Prints the node count under each root move, then the total (Stockfish style).
-    fn perft_divide(&self, depth: &str) {
+    /// Prints the node count under each root move, then the total (Stockfish
+    /// style) and the time taken. `go perft` uses make/unmake on one board;
+    /// `go perft-copy` copies the board for every move, to compare the two.
+    fn perft_divide(&self, depth: &str, in_place: bool) {
         let Ok(depth) = depth.parse::<u32>() else {
             send(
                 &self.out,
@@ -320,17 +323,31 @@ impl Engine {
             return;
         };
         let board = &self.position.board;
+        let start = std::time::Instant::now();
         let mut total = 0;
         if depth == 0 {
             total = 1;
         } else {
             for m in legal_moves(board) {
-                let child = try_move(board, m).expect("legal move");
-                let nodes = perft(&child, depth - 1);
+                let mut child = try_move(board, m).expect("legal move");
+                let nodes = if in_place {
+                    perft_unmake(&mut child, depth - 1)
+                } else {
+                    perft(&child, depth - 1)
+                };
                 send(&self.out, format!("{m}: {nodes}"));
                 total += nodes;
             }
         }
+        let millis = start.elapsed().as_millis() as u64;
+        send(
+            &self.out,
+            format!(
+                "info string perft {} ms, {} nodes/s",
+                millis,
+                total * 1000 / millis.max(1)
+            ),
+        );
         send(&self.out, format!("\nNodes searched: {total}"));
     }
 }
@@ -462,8 +479,10 @@ mod tests {
 
     #[test]
     fn perft_command() {
-        let out = session("position startpos\ngo perft 3\n");
-        assert!(out.ends_with("Nodes searched: 8902\n"));
+        for command in ["perft", "perft-copy"] {
+            let out = session(&format!("position startpos\ngo {command} 3\n"));
+            assert!(out.ends_with("Nodes searched: 8902\n"), "{command}: {out}");
+        }
     }
 
     #[test]
