@@ -183,6 +183,20 @@ of strength gained per effort:
 - make/unmake instead of copying the board for every move, and magic
   bitboards for sliders (raw speed; currently around 1.2M nodes/s).
 
+## Authorship
+
+Written largely by Claude Code, with direction, testing and review by
+@anirban6996. The engine's first version (board, move generation) was
+@anirban6996's own C++; commits Claude helped with carry a `Co-Authored-By: Claude` line.
+
+No other engine's code, network or training data was knowingly copied. Every
+constant carries an `origin:` tag saying where its value came from
+([docs/ORIGINS.md](docs/ORIGINS.md)); the few taken from published work (such
+as Fruit's game-phase weights) are tagged `copied`, so they can be tuned away.
+The NNUE (in progress) starts from random weights and trains only on
+SoberChess's own self-play games. Stockfish is used only as an opponent and
+referee for testing, never as a source.
+
 ## License
 
 [GPL-3.0-or-later](LICENSE)
