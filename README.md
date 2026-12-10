@@ -60,6 +60,8 @@ Add `target/release/sober-chess` as a UCI engine in
 | `setoption name UCI_LimitStrength value true` + `setoption name UCI_Elo value <elo>` | Ask for a rating instead of a level; overrides Skill Level while on |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
+| `go mate <n>` | Look for a mate in at most n moves (searches 2n plies) |
+| `go ... searchmoves <move> <move> ...` | Only consider these moves at the root (with any other limit) |
 | `go movetime <ms>`, `go depth <n>`, `go nodes <n>`, `go infinite` | |
 | `stop` | Search runs on its own thread, so this answers immediately |
 | `go perft <n>` | Move-generator check: node count per first move |

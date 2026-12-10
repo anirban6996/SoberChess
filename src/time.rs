@@ -37,14 +37,32 @@ pub struct Limits {
     pub binc: Option<u64>,
     pub movestogo: Option<u64>,
     pub infinite: bool,
+    /// `go mate N`: look for a mate in at most N moves (search 2N plies).
+    pub mate: Option<u32>,
+    /// `go searchmoves m1 m2 ...`: only these root moves (UCI text).
+    pub searchmoves: Vec<String>,
 }
 
 impl Limits {
     /// Parses the arguments of a UCI `go` command. Unknown tokens are ignored.
     pub fn parse(args: &[&str]) -> Limits {
         let mut limits = Limits::default();
-        let mut tokens = args.iter();
+        let mut tokens = args.iter().peekable();
         while let Some(&token) = tokens.next() {
+            if token == "searchmoves" {
+                // Every following token that looks like a move.
+                while let Some(&&m) = tokens.peek() {
+                    let b = m.as_bytes();
+                    let square =
+                        |f: u8, r: u8| (b'a'..=b'h').contains(&f) && (b'1'..=b'8').contains(&r);
+                    if !(4..=5).contains(&b.len()) || !square(b[0], b[1]) || !square(b[2], b[3]) {
+                        break;
+                    }
+                    limits.searchmoves.push(m.to_string());
+                    tokens.next();
+                }
+                continue;
+            }
             let mut value = || tokens.next().and_then(|v| v.parse::<i64>().ok());
             match token {
                 "depth" => limits.depth = value().map(|v| v as i32),
@@ -57,6 +75,7 @@ impl Limits {
                 "binc" => limits.binc = value().map(|v| v.max(0) as u64),
                 "movestogo" => limits.movestogo = value().map(|v| v.max(1) as u64),
                 "infinite" => limits.infinite = true,
+                "mate" => limits.mate = value().map(|v| v.clamp(1, 1000) as u32),
                 _ => {}
             }
         }
@@ -126,6 +145,10 @@ mod tests {
         assert_eq!(limits.winc, Some(1_000));
         assert_eq!(limits.depth, Some(7));
         assert!(!limits.infinite);
+        let limits = Limits::parse(&["searchmoves", "e2e4", "g1f3", "e7e8q", "depth", "5"]);
+        assert_eq!(limits.searchmoves, ["e2e4", "g1f3", "e7e8q"]);
+        assert_eq!(limits.depth, Some(5));
+        assert_eq!(Limits::parse(&["mate", "3"]).mate, Some(3));
     }
 
     #[test]
