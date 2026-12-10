@@ -50,6 +50,74 @@ impl Move {
     }
 }
 
+/// The most pseudo-legal moves any position can have: 9 queens × 27 + 2 rooks
+/// × 14 + 2 bishops × 13 + 2 knights × 8 + a king's 8 + 2 castlings. (A pawn
+/// about to promote has at most 12 moves, fewer than the queen it could become.)
+/// origin: derived.
+pub const MAX_MOVES: usize = 9 * 27 + 2 * 14 + 2 * 13 + 2 * 8 + 8 + 2;
+
+/// A list of moves on the stack instead of the heap: the search makes one at
+/// every node, millions a second, and a `Vec` would allocate and free each
+/// time. Reads like a slice (`len`, indexing, `iter`, `swap`).
+#[derive(Clone)]
+pub struct MoveList {
+    moves: [Move; MAX_MOVES],
+    len: usize,
+}
+
+impl MoveList {
+    pub const fn new() -> MoveList {
+        MoveList {
+            moves: [Move::new(0, 0, MoveFlag::Quiet); MAX_MOVES],
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, m: Move) {
+        self.moves[self.len] = m;
+        self.len += 1;
+    }
+
+    /// Keeps only the moves for which `keep` is true, in order.
+    pub fn retain(&mut self, mut keep: impl FnMut(Move) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            if keep(self.moves[i]) {
+                self.moves[kept] = self.moves[i];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+}
+
+impl Default for MoveList {
+    fn default() -> MoveList {
+        MoveList::new()
+    }
+}
+
+impl std::ops::Deref for MoveList {
+    type Target = [Move];
+    fn deref(&self) -> &[Move] {
+        &self.moves[..self.len]
+    }
+}
+
+impl std::ops::DerefMut for MoveList {
+    fn deref_mut(&mut self) -> &mut [Move] {
+        &mut self.moves[..self.len]
+    }
+}
+
+impl<'a> IntoIterator for &'a MoveList {
+    type Item = &'a Move;
+    type IntoIter = std::slice::Iter<'a, Move>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Long algebraic (UCI-style) notation, e.g. `e2e4`, `e7e8q`.
 impl fmt::Display for Move {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -71,6 +139,21 @@ impl fmt::Display for Move {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_list_push_retain_and_slice() {
+        let mut list = MoveList::new();
+        for to in 0..10 {
+            list.push(Move::new(0, to, MoveFlag::Quiet));
+        }
+        assert_eq!(list.len(), 10);
+        list.retain(|m| m.to() % 2 == 0);
+        let tos: Vec<usize> = list.iter().map(|m| m.to()).collect();
+        assert_eq!(tos, [0, 2, 4, 6, 8]);
+        list.swap(0, 4);
+        assert_eq!(list[0].to(), 8);
+        assert_eq!(MAX_MOVES, 323);
+    }
 
     #[test]
     fn a_move_is_three_bytes() {

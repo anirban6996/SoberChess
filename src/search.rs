@@ -24,7 +24,7 @@ use crate::eval::evaluate;
 use crate::movegen::{
     captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see,
 };
-use crate::moves::{Move, MoveFlag};
+use crate::moves::{Move, MoveFlag, MAX_MOVES};
 use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
@@ -457,10 +457,10 @@ impl Searcher {
         }
 
         let mut moves = generate_pseudo_legal_moves(board);
-        let mut scores: Vec<i32> = moves
-            .iter()
-            .map(|&m| self.order_score(board, m, tt_move, ply))
-            .collect();
+        let mut scores = [0; MAX_MOVES];
+        for (score, &m) in scores.iter_mut().zip(moves.iter()) {
+            *score = self.order_score(board, m, tt_move, ply);
+        }
 
         let original_alpha = alpha;
         let mut best_score = -INFINITY;
@@ -638,19 +638,26 @@ impl Searcher {
 
         let mut moves = generate_pseudo_legal_moves(board);
         if !in_check {
-            moves.retain(|&m| is_tactical(board, m));
+            moves.retain(|m| is_tactical(board, m));
         }
-        let mut scores: Vec<i32> = moves
-            .iter()
-            .map(|&m| self.order_score(board, m, None, ply))
-            .collect();
+        let mut scores = [0; MAX_MOVES];
+        for (score, &m) in scores.iter_mut().zip(moves.iter()) {
+            *score = self.order_score(board, m, None, ply);
+        }
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             // Captures that lose material in the exchange can't help here (we
             // could just stand pat), so skip them. Not when in check, where
             // every move is searched.
-            if !in_check && see(board, moves[i], &SEE_VALUE) < 0 {
+            // order_score already ran SEE on plain captures: a losing one got
+            // ORDER_LOSING_CAPTURE, the only negative score a capture gets.
+            // Promotions were scored without SEE, so they get it here.
+            let losing = match moves[i].flag {
+                MoveFlag::Promotion(_) => see(board, moves[i], &SEE_VALUE) < 0,
+                _ => scores[i] < 0,
+            };
+            if !in_check && losing {
                 continue;
             }
             let mover = board.side;

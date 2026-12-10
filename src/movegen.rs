@@ -3,7 +3,7 @@ use crate::bitboard::{
     KNIGHT_ATTACKS, PAWN_ATTACKS,
 };
 use crate::board::Board;
-use crate::moves::{Move, MoveFlag};
+use crate::moves::{Move, MoveFlag, MoveList};
 use crate::piece::{Color, Piece, PieceType};
 
 const PROMOTION_PIECES: [PieceType; 4] = [
@@ -52,7 +52,7 @@ pub fn in_check(board: &Board, color: Color) -> bool {
     }
 }
 
-fn add_pawn_move(from: usize, to: usize, color: Color, flag: MoveFlag, moves: &mut Vec<Move>) {
+fn add_pawn_move(from: usize, to: usize, color: Color, flag: MoveFlag, moves: &mut MoveList) {
     let last_row = match color {
         Color::White => 0,
         Color::Black => 7,
@@ -66,7 +66,7 @@ fn add_pawn_move(from: usize, to: usize, color: Color, flag: MoveFlag, moves: &m
     }
 }
 
-fn generate_pawn_moves(board: &Board, color: Color, moves: &mut Vec<Move>) {
+fn generate_pawn_moves(board: &Board, color: Color, moves: &mut MoveList) {
     let empty = !board.occupied();
     let enemy = board.colors[color.opposite().index()];
     let start_row = row_mask(match color {
@@ -102,7 +102,7 @@ fn generate_pawn_moves(board: &Board, color: Color, moves: &mut Vec<Move>) {
 
 /// Adds a move from `from` to every square in `targets`, which must already
 /// exclude squares holding the mover's own pieces.
-fn add_moves(board: &Board, from: usize, targets: Bitboard, moves: &mut Vec<Move>) {
+fn add_moves(board: &Board, from: usize, targets: Bitboard, moves: &mut MoveList) {
     let enemy = board.colors[board.side.opposite().index()];
     for to in squares(targets) {
         let flag = if enemy & bit(to) != 0 {
@@ -166,7 +166,7 @@ const BLACK_CASTLES: [CastleSpec; 2] = [
     },
 ];
 
-fn generate_castling_moves(board: &Board, from: usize, color: Color, moves: &mut Vec<Move>) {
+fn generate_castling_moves(board: &Board, from: usize, color: Color, moves: &mut MoveList) {
     let specs = match color {
         Color::White => &WHITE_CASTLES,
         Color::Black => &BLACK_CASTLES,
@@ -193,11 +193,11 @@ fn generate_castling_moves(board: &Board, from: usize, color: Color, moves: &mut
 /// Each piece type is one loop over a bitboard. A piece's moves are its attack
 /// set minus the squares its own side occupies; whatever enemy piece is on a
 /// target square makes that move a capture.
-pub fn generate_pseudo_legal_moves(board: &Board) -> Vec<Move> {
+pub fn generate_pseudo_legal_moves(board: &Board) -> MoveList {
     let color = board.side;
     let own = board.colors[color.index()];
     let occupied = board.occupied();
-    let mut moves = Vec::with_capacity(64);
+    let mut moves = MoveList::new();
 
     generate_pawn_moves(board, color, &mut moves);
 
@@ -230,7 +230,8 @@ pub fn try_move(board: &Board, m: Move) -> Option<Board> {
 
 pub fn legal_moves(board: &Board) -> Vec<Move> {
     generate_pseudo_legal_moves(board)
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&m| try_move(board, m).is_some())
         .collect()
 }
@@ -335,7 +336,7 @@ pub fn perft_unmake(board: &mut Board, depth: u32) -> u64 {
     }
     let mover = board.side;
     let mut nodes = 0;
-    for m in generate_pseudo_legal_moves(board) {
+    for &m in &generate_pseudo_legal_moves(board) {
         let undo = board.make(m);
         if !in_check(board, mover) {
             nodes += if depth == 1 {
@@ -355,7 +356,7 @@ pub fn perft(board: &Board, depth: u32) -> u64 {
         return 1;
     }
     let mut nodes = 0;
-    for m in generate_pseudo_legal_moves(board) {
+    for &m in &generate_pseudo_legal_moves(board) {
         if let Some(next) = try_move(board, m) {
             nodes += if depth == 1 {
                 1
@@ -423,7 +424,7 @@ mod tests {
         if depth == 0 {
             return;
         }
-        for m in generate_pseudo_legal_moves(board) {
+        for &m in &generate_pseudo_legal_moves(board) {
             let before = board.clone();
             let mut copied = board.clone();
             copied.make_move(m);
