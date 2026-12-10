@@ -156,6 +156,7 @@ scripts/sprt.sh 3fafb54              # vs any commit, branch or tag
 scripts/sprt.sh --nonreg             # for refactors that shouldn't change play
 RUN=<run-id> scripts/sprt.sh         # resume a run stopped with Ctrl-C
 TC=10+0.1 CONCURRENCY=3 scripts/sprt.sh   # settings: TC, HASH, CONCURRENCY, ROUNDS, ELO0, ELO1
+NEW_OPTIONS="option.Threads=4" scripts/sprt.sh HEAD   # same code, one side with an option (here: 4 threads vs 1)
 ```
 
 SPRT (sequential probability ratio test) stops once the result is clear:
