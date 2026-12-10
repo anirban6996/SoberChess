@@ -6,7 +6,8 @@ Rust and to reading a whole codebase.
 
 For reference material, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 which covers how each part works and why, and [docs/TOOLS.md](docs/TOOLS.md),
-which covers every command you'll run.
+which covers every command you'll run. [docs/ORIGINS.md](docs/ORIGINS.md)
+explains the `origin:` tags that say where each tunable number came from.
 
 It has four parts:
 

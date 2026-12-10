@@ -35,6 +35,8 @@ use crate::tt::{Bound, TranspositionTable};
 // ---------------------------------------------------------------------------
 
 /// Move ordering priorities. Higher is searched first.
+/// origin: derived — only their order matters; the gaps leave room for the
+/// MVV-LVA and history scores added on top.
 const ORDER_TT_MOVE: i32 = 1_000_000;
 const ORDER_CAPTURE: i32 = 100_000;
 const ORDER_QUEEN_PROMOTION: i32 = 90_000;
@@ -43,13 +45,16 @@ const ORDER_UNDER_PROMOTION: i32 = -100_000;
 
 /// Piece values used only for MVV-LVA capture ordering (most valuable victim
 /// first, least valuable attacker as tie-break). Indexed by `PieceType::index()`.
+/// origin: copied — same values as MATERIAL_MG in eval.rs (see there).
 const ORDER_PIECE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 0];
 
 /// History scores are halved once any of them grows past this, keeping them
 /// below the killer-move priority.
+/// origin: derived — must stay below ORDER_KILLERS (79,000).
 const HISTORY_LIMIT: i32 = 50_000;
 
 /// How often (in nodes) to check the clock and the stop flag.
+/// origin: guess — a common choice; a power of two so the check is a mask.
 const CHECK_INTERVAL: u64 = 2048;
 
 // ---------------------------------------------------------------------------
@@ -65,6 +70,8 @@ macro_rules! lab {
     };
 }
 
+// origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
+// real evaluation, with room below MATE for MAX_PLY mate distances.
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
 /// Score for delivering mate right now; mate in N plies scores `MATE - N`.

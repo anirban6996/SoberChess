@@ -11,6 +11,9 @@ pub struct Keys {
 
 /// SplitMix64: returns (next state, random value). `const` so the keys are
 /// generated at compile time and are identical on every run.
+///
+/// origin: algorithm — the constants are part of SplitMix64 (Sebastiano Vigna)
+/// and must not be changed or tuned. The seed below is our own.
 const fn split_mix(state: u64) -> (u64, u64) {
     let state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = state;
