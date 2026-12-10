@@ -94,3 +94,12 @@ Bench: base 3,965,088 nodes, new 4,291,741.
 Note: `texel` was later rebased onto `master` (after PRs #10 and #11), so
 the commits tested here are now `b0604bc` (tuned weights) and `d5c1dda`
 (previous weights), with identical contents.
+
+**Queued: time-management v2 SPRT** (08:17 UTC, `tmux` session
+`queue-time`). A second copy of the repo, `~/SoberChess-time`, on branch
+`time-management` at `5daada1` (the 1.6x plan). The session waits for
+`sprt-texel` to end, then runs:
+
+```sh
+CONCURRENCY=8 scripts/sprt.sh master 2>&1 | tee ~/queue/sprt-time-v2.log
+```
