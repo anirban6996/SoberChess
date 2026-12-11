@@ -1,4 +1,4 @@
-# NNUE v1.1: how it was made, and what went wrong
+# NNUE v1.1: how it was made, bugs fixed, and what we learned
 
 Net v1.1 is SoberChess's first neural-network evaluation trained on a GPU. It
 starts from random weights and learns only from SoberChess's own self-play
@@ -32,8 +32,8 @@ Before training, a script checked every line of every file:
 | Legal-looking positions (8×8 board, one king each, sane castling and en passant, no pawns on the back ranks) | all |
 | Files cut off mid-write | none |
 | When the score says one side is clearly winning (over 3 pawns), did that side win? | 97.7–99.2% of the time, per file |
-| Positions repeated across files | **43% of lines** (see mistake 1) |
-| White wins / draws / Black wins | about 45% / 22% / 33% (see mistake 4) |
+| Positions repeated across files | **43% of lines** (see bug 1) |
+| White wins / draws / Black wins | about 45% / 22% / 33% (see limitation 5) |
 
 ### 3. Packing
 
@@ -100,9 +100,11 @@ build, 8+0.08, our usual settings. The net searches at about 62% of the
 hand-written evaluation's speed (no SIMD yet), so it has to evaluate
 better to come out ahead.
 
-## What went wrong
+## Bugs, limitations and lessons
 
 We'd rather publish these than hide them.
+
+### Bugs found and fixed
 
 **1. A seeding bug made 43% of the data repeats.** Each `datagen` thread
 seeded its random openings with `seed XOR (thread + 1)`. Neighbouring seeds
@@ -115,12 +117,19 @@ Found by the data check; fixed on the `datagen-master` branch (commit
 test that 64 seeds × 64 threads give 4,096 different streams. The repeats
 were removed before training, so the net never saw a position twice.
 
-**2. The data was checked too late.** About 20 million positions were
-generated over a day before anyone counted repeats. A check after the first
-two files would have caught mistake 1 at once. From now on: check each new
-data set before generating more.
+**2. The trainer first read the board upside down.** The data numbers squares
+from a1 = 0; the engine numbers them from a8 = 0. The first trainer mixed the
+two, so every position was learned flipped. The engine-vs-trainer check
+caught it on a tiny test net (0 of 200 matching), before any real training.
+This is why that check exists.
 
-**3. The data comes from four different builds, two evaluations.** Our rule
+**3. The first Colab run crashed.** The trainer turned 13.5M positions into
+several 64-bit arrays at once, about 17 GB, more than Colab's 12 GB of RAM.
+Fixed by loading in chunks into 16-bit arrays: 3.5 GB peak.
+
+### Known limitations (not fixed yet)
+
+**4. The data comes from four different builds, two evaluations.** Our rule
 is to generate training data with the current master's search. This set
 mixes four builds made as the search improved, and the scores come from two
 different evaluations: a Texel-tuned one (fitted from zero on our data) and
@@ -129,39 +138,36 @@ master's hand-written one, **which still has some copied tables** (see
 but half of each training target is a score from those evaluations. The
 next data set should come from one build: the current master.
 
-**4. The random openings are unbalanced.** Eight random moves often hand one
+**5. The random openings are unbalanced.** Eight random moves often hand one
 side a large advantage, and White moves first: White won 45% of positions,
 Black 33%. The average score is ±3.5 to 4.6 pawns, because many games are
 lopsided and played out to mate. That could teach the net a bias towards
 White. Not fixed for v1.1; planned in TODO.md: keep a random opening only if
 the engine scores it as roughly equal.
 
-**5. Where each file came from wasn't written down.** The generator build of
+**6. The validation set isn't fully independent.** No position appears in
+both training and validation, but the held-back tenth comes from the newest
+files, whose games share openings (and the seeding bug's repeated games)
+with older files. The validation error may be a little optimistic.
+
+### Lessons
+
+**7. The data was checked too late.** About 20 million positions were
+generated over a day before anyone counted repeats. A check after the first
+two files would have caught the seeding bug (1) at once. From now on: check each new
+data set before generating more.
+
+**8. Where each file came from wasn't written down.** The generator build of
 each file had to be pieced together afterwards from scripts and logs. From
 now on: a small notes file next to each data file (command, commit, date,
 machine).
 
-**6. The trainer first read the board upside down.** The data numbers squares
-from a1 = 0; the engine numbers them from a8 = 0. The first trainer mixed the
-two, so every position was learned flipped. The engine-vs-trainer check
-caught it on a tiny test net (0 of 200 matching), before any real training.
-This is why that check exists.
-
-**7. The first Colab run crashed.** The trainer turned 13.5M positions into
-several 64-bit arrays at once, about 17 GB, more than Colab's 12 GB of RAM.
-Fixed by loading in chunks into 16-bit arrays: 3.5 GB peak.
-
-**8. Most of the training rounds were wasted.** Validation error was lowest
+**9. Most of the training rounds were wasted.** Validation error was lowest
 at round 6 and rose after, while training error kept falling: the net was
 memorising, not learning. Keeping the best round protected the result, but
 rounds 7–30 did nothing useful. It also suggests the data is too small or
 too repetitive for this net: more varied data should help more than more
 rounds.
-
-**9. The validation set isn't fully independent.** No position appears in
-both training and validation, but the held-back tenth comes from the newest
-files, whose games share openings (and the seeding bug's repeated games)
-with older files. The validation error may be a little optimistic.
 
 **10. Process mistakes along the way.** Two from running the machines, not
 from the data:

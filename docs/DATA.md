@@ -114,7 +114,7 @@ in an earlier file is skipped. The raw text files are included as
 Commands were `sober-chess datagen 30000 <file> threads=4 seed=<seed>` (laptop;
 3 and 2 threads for seeds 2000003 and 2000004) and `datagen 20000 <file>
 threads=2 seed=1000003` (micro VM). **The low "new" counts are a bug,** not
-chance: see "What went wrong" in [NNUE-V1.1.md](NNUE-V1.1.md).
+chance: see "Bugs, limitations and lessons" in [NNUE-V1.1.md](NNUE-V1.1.md).
 
 ```sh
 gh release download data-nnue-v1.1 -R anirban6996/SoberChess
