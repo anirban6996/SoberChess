@@ -40,6 +40,18 @@ use crate::zobrist::split_mix;
 /// origin: guess. Too few: games repeat; too many: silly positions.
 const RANDOM_PLIES: usize = 8;
 
+/// After the random moves, the opening is kept only if a short search scores it
+/// within this many centipawns of equal; otherwise another is drawn. Random
+/// moves often hand one side a big edge (White won 45% and Black 33% of
+/// positions in the v1.1 data), which makes lopsided games and could bias a net.
+/// origin: guess — one pawn.
+const OPENING_MAX_SCORE: i32 = 100;
+
+/// Give up on balance after this many tries and take the last opening, so a
+/// game always starts.
+/// origin: guess. Far more than needed in practice.
+const OPENING_TRIES: usize = 1000;
+
 /// A game still going after this many plies is scored as a draw.
 /// origin: guess.
 const MAX_PLIES: usize = 400;
@@ -145,7 +157,8 @@ fn notes_header(settings: &Settings, network: Option<&Network>) -> String {
          engine: {} {}, commit {}\n\
          started: {} UTC\n\
          games: {}, nodes a move: {}, threads: {}, seed: {}\n\
-         random opening plies: {RANDOM_PLIES}, max plies: {MAX_PLIES}, hash: {HASH_MB} MB a thread\n\
+         random opening plies: {RANDOM_PLIES}, kept if within {OPENING_MAX_SCORE} cp of equal\n\
+         max plies: {MAX_PLIES}, hash: {HASH_MB} MB a thread\n\
          evaluation: {evaluation}\n",
         settings.command,
         env!("CARGO_PKG_NAME"),
@@ -191,12 +204,12 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Plays one game and returns its output lines.
 fn play_game(searcher: &mut Searcher, rng: &mut Rng, nodes: u64) -> Vec<String> {
-    let (mut board, mut history) = random_opening(rng);
-    searcher.new_game();
     let limits = Limits {
         nodes: Some(nodes),
         ..Limits::default()
     };
+    let (mut board, mut history) = balanced_opening(searcher, rng, &limits);
+    searcher.new_game();
 
     let mut samples = Vec::new();
     let white_result = loop {
@@ -245,6 +258,22 @@ fn play_game(searcher: &mut Searcher, rng: &mut Rng, nodes: u64) -> Vec<String> 
         .into_iter()
         .map(|s| format!("{} | {} | {:.1}", s.fen, s.white_score, white_result))
         .collect()
+}
+
+/// A random opening that a search with `limits` scores within
+/// `OPENING_MAX_SCORE` of equal (see there).
+fn balanced_opening(searcher: &mut Searcher, rng: &mut Rng, limits: &Limits) -> (Board, Vec<u64>) {
+    let mut tries = 0;
+    loop {
+        let (board, history) = random_opening(rng);
+        tries += 1;
+        let mut score = 0;
+        searcher.new_game();
+        searcher.search(&board, &history, limits, |report| score = report.score);
+        if score.abs() <= OPENING_MAX_SCORE || tries >= OPENING_TRIES {
+            return (board, history);
+        }
+    }
 }
 
 /// Plays `RANDOM_PLIES` random legal moves from the start. Starts over if a
