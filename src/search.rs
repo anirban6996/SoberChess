@@ -159,6 +159,9 @@ pub struct Searcher {
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
     stopped: bool,
+    /// True during the depth-1 iteration: the clock and `stop` are ignored
+    /// until it finishes, so the move played always comes from a search.
+    finishing_depth_one: bool,
     start: Instant,
     budget: TimeBudget,
     node_limit: Option<u64>,
@@ -186,6 +189,7 @@ impl Searcher {
             seldepth: 0,
             stop_signal,
             stopped: false,
+            finishing_depth_one: false,
             start: Instant::now(),
             budget: TimeBudget::UNLIMITED,
             node_limit: None,
@@ -297,6 +301,10 @@ impl Searcher {
 
         let mut previous_score: i32 = 0;
         for depth in 1..=max_depth {
+            // Depth 1 is cheap (well under a millisecond), so finish it even
+            // if `stop` or the clock says otherwise; then the move played is
+            // never just the first legal one.
+            self.finishing_depth_one = depth == 1;
             if depth == 2 {
                 self.node_limit = handicap_limit;
             }
@@ -707,7 +715,7 @@ impl Searcher {
         }
         if self.node_limit.is_some_and(|limit| self.nodes >= limit) {
             self.stopped = true;
-        } else if self.nodes.is_multiple_of(CHECK_INTERVAL) {
+        } else if self.nodes.is_multiple_of(CHECK_INTERVAL) && !self.finishing_depth_one {
             let out_of_time = self
                 .budget
                 .hard
@@ -968,6 +976,18 @@ mod tests {
             assert!(searcher.search(&board, &[], &limits, |_| {}).is_some());
             assert_eq!(board, before);
         }
+    }
+
+    #[test]
+    fn finishes_depth_one_even_if_stopped_at_once() {
+        // `stop` already set when the search starts: before this fix the
+        // engine played its first legal move here instead of the mate.
+        let board = Board::from_fen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1").unwrap();
+        let mut searcher = Searcher::new(16, Arc::new(AtomicBool::new(true)));
+        let mut depths = Vec::new();
+        let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
+        assert_eq!(best.unwrap().to_string(), "a1a8");
+        assert_eq!(depths, [1]);
     }
 
     #[test]
