@@ -21,6 +21,8 @@ use crate::movegen::{
     captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see,
 };
 use crate::moves::{Move, MoveFlag, MAX_MOVES};
+use crate::nnue::Network;
+use crate::piece::Piece;
 use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
@@ -164,6 +166,11 @@ pub struct Searcher {
     strength: Strength,
     /// Changes every game so a weakened engine makes different mistakes.
     noise_seed: u64,
+    /// The NNUE evaluation, if one is loaded; otherwise the hand-written one.
+    nnue: Option<Arc<Network>>,
+    /// NNUE accumulators, one pair per ply (`2 * hidden` values each): ply
+    /// `p`'s are updated from ply `p - 1`'s as moves are made.
+    accumulators: Vec<i16>,
 }
 
 impl Searcher {
@@ -184,6 +191,8 @@ impl Searcher {
             node_limit: None,
             strength: Strength::FULL,
             noise_seed: random_seed(),
+            nnue: None,
+            accumulators: Vec::new(),
         }
     }
 
@@ -193,8 +202,37 @@ impl Searcher {
 
     /// The static evaluation, plus the strength handicap's noise (zero at full
     /// strength).
-    fn evaluate(&self, board: &Board) -> i32 {
-        evaluate(board) + self.strength.noise(board.hash, self.noise_seed)
+    fn evaluate(&self, board: &Board, ply: usize) -> i32 {
+        let score = match &self.nnue {
+            Some(net) => {
+                let width = 2 * net.hidden;
+                let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
+                // The incrementally updated accumulators must match a fresh sum.
+                debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
+                score
+            }
+            None => evaluate(board),
+        };
+        score + self.strength.noise(board.hash, self.noise_seed)
+    }
+
+    /// Uses `net` as the evaluation, or the hand-written one with `None`.
+    pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        self.accumulators = match &net {
+            Some(n) => vec![0; (MAX_PLY + 1) * 2 * n.hidden],
+            None => Vec::new(),
+        };
+        self.nnue = net;
+    }
+
+    /// Ply `ply + 1`'s accumulators, from ply `ply`'s: `parent` is the squares
+    /// before the move just made on `child`. Does nothing without a network.
+    fn update_accumulators(&mut self, parent: &[Option<Piece>; 64], child: &Board, ply: usize) {
+        if let Some(net) = &self.nnue {
+            let width = 2 * net.hidden;
+            let (before, after) = self.accumulators.split_at_mut((ply + 1) * width);
+            net.update(parent, &before[ply * width..], child, &mut after[..width]);
+        }
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
@@ -243,6 +281,9 @@ impl Searcher {
         // (make/unmake), so it works on its own copy.
         let mut board = board.clone();
         let board = &mut board;
+        if let Some(net) = &self.nnue {
+            net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
+        }
         let root_moves = legal_moves(board);
         let mut best_move = *root_moves.first()?;
         let max_depth = limits
@@ -354,7 +395,7 @@ impl Searcher {
             }
         }
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -386,7 +427,7 @@ impl Searcher {
         let static_eval = if in_check {
             -INFINITY
         } else {
-            self.evaluate(board)
+            self.evaluate(board, ply)
         };
 
         // Reverse futility pruning: near the leaves, if we're so far above beta
@@ -415,6 +456,8 @@ impl Searcher {
         {
             self.path.push(board.hash);
             let undo = board.make_null();
+            let squares = board.grid; // a null move moves no piece
+            self.update_accumulators(&squares, board, ply);
             self.null_moves[ply] = true;
             let score = -self.negamax(
                 board,
@@ -455,11 +498,13 @@ impl Searcher {
             let mover = board.side;
             // Play the move on this board. Every way out of this iteration
             // below takes it back with `unmake` first.
+            let parent_squares = board.grid;
             let undo = board.make(m);
             if crate::movegen::in_check(board, mover) {
                 board.unmake(m, undo);
                 continue;
             }
+            self.update_accumulators(&parent_squares, board, ply);
             legal_moves += 1;
             // Whether the move gives check: the side now to move is in check.
             let checks = crate::movegen::in_check(board, board.side);
@@ -586,7 +631,7 @@ impl Searcher {
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -594,7 +639,7 @@ impl Searcher {
             -MATE + ply as i32
         } else {
             // "Stand pat": the side to move can usually decline to capture.
-            let stand_pat = self.evaluate(board);
+            let stand_pat = self.evaluate(board, ply);
             if stand_pat >= beta {
                 return stand_pat;
             }
@@ -627,11 +672,13 @@ impl Searcher {
                 continue;
             }
             let mover = board.side;
+            let parent_squares = board.grid;
             let undo = board.make(moves[i]);
             if crate::movegen::in_check(board, mover) {
                 board.unmake(moves[i], undo);
                 continue;
             }
+            self.update_accumulators(&parent_squares, board, ply);
             let score = -self.quiescence(board, -beta, -alpha, ply + 1);
             board.unmake(moves[i], undo);
             if self.stopped {

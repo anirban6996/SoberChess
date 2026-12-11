@@ -4,6 +4,7 @@ mod board;
 mod eval;
 mod movegen;
 mod moves;
+mod nnue;
 mod piece;
 mod search;
 mod strength;
