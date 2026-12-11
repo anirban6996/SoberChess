@@ -147,7 +147,7 @@ def cmd_history(docs_dir):
             f"**Latest: {latest['rating']} ± {latest['ci95']}** "
             f"({latest['games']} games, {latest['date']}, commit `{latest['commit']}`).",
             "",
-            "Ratings are on Stockfish's `UCI_Elo` scale, which Stockfish calibrates to CCRL 40/4.",
+            "Ratings are on Stockfish's `UCI_Elo` scale, which Stockfish calibrates at 120s+1s and anchors to CCRL 40/4: only runs at 120+1 are on that scale; shorter runs are quick looks.",
             "Each run plays SoberChess against Stockfish limited to a few Elo levels, then fits one",
             "rating to all games. ± is the 95% interval: two runs whose intervals overlap may not",
             "really differ. To measure whether a change helped, an SPRT test against the previous",

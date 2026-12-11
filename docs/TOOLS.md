@@ -17,7 +17,7 @@ Then decide what kind of change it was:
 
 | Change | bench 5 node count | Then |
 | --- | --- | --- |
-| Refactor, rename, speed-up, docs | must stay **1,281,958** | commit |
+| Refactor, rename, speed-up, docs | must stay **58,803** | commit |
 | Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
 | Move generation | will usually stay the same | the perft tests and `scripts/perft_vs_stockfish.py` must pass |
 
@@ -75,6 +75,39 @@ scripts/perft_vs_stockfish.py --depth 4 --seed 9   # deeper, different positions
 Run it after any change to `board.rs` or `movegen.rs`. It needs Stockfish
 (`SF=/path/to/stockfish` if it isn't on PATH).
 
+**Debug builds check the board at every search node.** `cargo test` without
+`--release` turns on `Board::assert_consistent` in both search functions: the
+hash must equal a full recompute, the bitboards must match the grid, and each
+side must have one king. A make/unmake mistake fails right where it happens.
+CI runs the tests both ways.
+
+**Test positions.** `scripts/positions.py` runs the engine on a file of
+positions with known best moves and fails if it plays anything else.
+`tests/positions/anti_engine.txt` holds positions aimed at engine weak spots
+(zugzwang that fools null-move pruning, stalemate traps both ways, the
+50-move rule, back-rank defence) and blunders found in real games. Every
+answer there was checked with Stockfish first.
+
+```sh
+scripts/positions.py tests/positions/anti_engine.txt               # 1 s a position
+scripts/positions.py tests/positions/anti_engine.txt --movetime 200
+scripts/positions.py FILE --option EvalFile=data/nnue.bin          # with a network
+```
+
+**Crashes, time losses and blunders in played games.** `scripts/health.py`
+reads the PGNs from `elo.sh` and `sprt.sh` runs. It lists every game that
+didn't end normally (time forfeit, illegal move, crash, stall) and warning
+lines in the logs, then has Stockfish evaluate every position of the newest
+games and lists SoberChess moves that dropped the evaluation by 200 cp or
+more. The list, with positions, goes to `.elo/health/<time>.txt`; good ones
+become test positions.
+
+```sh
+scripts/health.py --problems-only            # all games, no Stockfish, seconds
+scripts/health.py                            # + blunders in the newest 20 games of each run
+scripts/health.py --games 100 --nodes 500000 .elo/runs/<run>/sf2100.pgn
+```
+
 ## Debugging
 
 **gdb in a terminal** (`rust-gdb` adds Rust pretty-printers). Write the
@@ -87,7 +120,7 @@ rust-gdb target/debug/sober-chess
 ```
 
 ```
-(gdb) break sober_chess::search::Searcher::negamax_node
+(gdb) break sober_chess::search::Searcher::negamax
 (gdb) run < target/search.in
 (gdb) bt                    # call stack
 (gdb) info locals
@@ -105,20 +138,6 @@ lines run out of order. Any editor with a gdb or LLDB debugger can do the
 same: point it at `target/debug/sober-chess` with `target/search.in` as
 standard input.
 
-## The lab: watch the engine think
-
-```sh
-lab/build.sh serve      # http://localhost:8000
-```
-
-The engine compiled to WebAssembly, with three views:
-- the evaluation, term by term;
-- the search tree, node by node;
-- perft, split by move.
-
-It's built from your `src/`, so rebuild it after changes. See
-[lab/README.md](../lab/README.md).
-
 ## Measuring strength
 
 **Against Stockfish (absolute rating, kept as history).** `scripts/elo.sh`
@@ -126,7 +145,8 @@ plays SoberChess against Stockfish limited to a few Elo levels, fits one
 rating with an error bar, and records the run in the repo:
 
 ```sh
-NOTE="null-move pruning" scripts/elo.sh          # 300 games at 10+0.1, about 35 minutes on 4 cores
+NOTE="null-move pruning" scripts/elo.sh          # 300 games at 120+1 (the default), hours: run it on the test machine
+TC=10+0.1 scripts/elo.sh                          # a quick look, about 35 minutes on 4 cores; not on Stockfish's scale
 LEVELS="2000 2200 2400" ROUNDS=100 scripts/elo.sh
 RUN=<run-id> scripts/elo.sh                       # add games to an existing run
 scripts/elo.sh --report [run-id]                  # re-fit a run (default: the latest)
@@ -208,11 +228,14 @@ because the levels are built on top of the full-strength search.
   pull request:
   - formatting, Clippy, the tests (including the random-mover match) and
     `bench 5`;
-  - and in a second job, the lab's formatting, Clippy and WebAssembly build.
+  - and the tests and bench again on Windows and macOS (not required to merge).
+
+  `master` accepts only pull requests whose `check` job passes.
 - **Releases** (`.github/workflows/release.yml`) run when a version tag is
   pushed:
-  1. Bump `version` in `Cargo.toml` and commit.
-  2. `git tag v0.2.0 && git push origin v0.2.0`
+  1. Bump `version` in `Cargo.toml` and write the release notes in
+     `docs/releases/v<version>.md`, in a pull request, and merge it.
+  2. On the updated `master`: `git tag -a v0.1.2 -m "SoberChess 0.1.2" && git push origin v0.1.2`
 
   The workflow builds Linux, Windows and macOS binaries and publishes them
-  with checksums. The tag must match the `Cargo.toml` version.
+  with checksums and those notes. The tag must match the `Cargo.toml` version.
