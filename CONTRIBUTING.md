@@ -56,6 +56,27 @@ A clear result can take thousands of games, which is hours on a laptop. If
 you can't run it, open the pull request anyway and say so: a maintainer will
 run it. Paste the final `Elo` and `LLR` lines into the pull request.
 
+### Time control
+
+Results depend on the time control, so every number is reported with it, and
+with the hardware it ran on (a faster CPU is like a longer time control).
+
+- **Short (STC): 8+0.08.** Every strength change starts here: fast, so a
+  result comes in a few hours.
+- **Long (LTC): 40+0.4, confirmation.** Needed before merging a change that
+  gained **10+ Elo at STC**, and for **any time-management change**. Some
+  ideas, especially pruning and time use, behave differently with more time.
+  - Most changes: a "doesn't lose" test, `ELO0=-5 ELO1=0 TC=40+0.4`.
+  - Time management: a gain test, `ELO0=0 ELO1=5 TC=40+0.4`, because its
+    whole effect depends on the clock.
+
+  An LTC test takes about five times longer per game; run it on the test
+  machine, overnight.
+- **Rating against Stockfish: 120+1** (`scripts/elo.sh`, the default).
+  Stockfish calibrates `UCI_Elo` at 120s+1s, anchored to CCRL 40/4, so only a
+  rating at that time control is on its scale. Shorter runs are quick looks:
+  label them with their TC and don't put them next to real ratings.
+
 ### When a strength change is merged
 
 Every merged change that gains Elo gets:
@@ -63,7 +84,8 @@ Every merged change that gains Elo gets:
 1. **A pull request description that explains it:** why it gains (usually
    "the same search in fewer nodes, so deeper"), the method (time control,
    openings, adjudication, SPRT bounds, what it was tested against) and where
-   it ran (machine, cores, games at a time). The template has the sections.
+   it ran (machine, cores, games at a time), for both the STC and, when
+   required, the LTC test. The template has the sections.
 2. **A data release** named `sprt-pr<N>-<topic>`, at the merge commit, never
    marked Latest, CC0. It holds every game (`games.pgn`), the fastchess log,
    fastchess's `config.json`, `run.env` (engines, settings, `bench` counts), a

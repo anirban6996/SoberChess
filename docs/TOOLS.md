@@ -145,7 +145,8 @@ plays SoberChess against Stockfish limited to a few Elo levels, fits one
 rating with an error bar, and records the run in the repo:
 
 ```sh
-NOTE="null-move pruning" scripts/elo.sh          # 300 games at 10+0.1, about 35 minutes on 4 cores
+NOTE="null-move pruning" scripts/elo.sh          # 300 games at 120+1 (the default), hours: run it on the test machine
+TC=10+0.1 scripts/elo.sh                          # a quick look, about 35 minutes on 4 cores; not on Stockfish's scale
 LEVELS="2000 2200 2400" ROUNDS=100 scripts/elo.sh
 RUN=<run-id> scripts/elo.sh                       # add games to an existing run
 scripts/elo.sh --report [run-id]                  # re-fit a run (default: the latest)

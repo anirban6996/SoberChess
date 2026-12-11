@@ -23,11 +23,14 @@ better evaluation, less time wasted -->
 **Where:** <!-- machine, CPU, cores, games at a time -->
 
 **Method:** <!-- tc, hash, threads, openings, adjudication, SPRT bounds and
-model, tested against which commit -->
+model, tested against which commit. A gain of 10+ Elo at STC, or any
+time-management change, also needs the LTC (40+0.4) test: CONTRIBUTING.md,
+"Time control". -->
 
-| Test | New vs base | Games | Elo | Pentanomial | LLR | Verdict |
-|---|---|---|---|---|---|---|
-|  |  |  |  |  |  |  |
+| Test | TC | New vs base | Games | Elo | Pentanomial | LLR | Verdict |
+|---|---|---|---|---|---|---|---|
+| STC | 8+0.08 |  |  |  |  |  |  |
+| LTC | 40+0.4 |  |  |  |  |  |  |
 
 **Health:** <!-- crashes, illegal moves, time losses -->
 
