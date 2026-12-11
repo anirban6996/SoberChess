@@ -5,11 +5,11 @@ same move generator, but instead of playing random moves it thinks. It's a
 classic alpha-beta engine with a hand-tunable evaluation, written in Rust with no
 dependencies, and it speaks [UCI](https://www.chessprogramming.org/UCI).
 
-Measured strength: **about 2540 ± 44 Elo** against strength-limited Stockfish
-(300 games, 2026-12-10), for the development build with the full search stack
-now in `master` plus make/unmake and magic bitboards, which are still being
-tested. That was a quick run at 10+0.1; Stockfish calibrates its `UCI_Elo`
-scale at 120+1, so a rating at that time control is still to come.
+Last measured strength: **about 2540 ± 44 Elo** against strength-limited
+Stockfish (300 games at 10+0.1, 2026-12-10), for a development build from
+before NNUE v1.1. `master` has gained more since (NNUE v1.1: +83 Elo in
+self-play) and is not re-measured yet; the rating at 120+1, the time control
+Stockfish calibrates its `UCI_Elo` scale at, comes before v0.2.0.
 Every measured version is in [docs/ELO.md](docs/ELO.md).
 
 ## Playing strength
