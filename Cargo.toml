@@ -11,7 +11,3 @@ license = "GPL-3.0-or-later"
 lto = true
 codegen-units = 1
 strip = true
-
-# `sober_lab` is set only when lab/ compiles these sources to WebAssembly.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(sober_lab)"] }
