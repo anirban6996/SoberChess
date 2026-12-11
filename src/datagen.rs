@@ -73,7 +73,7 @@ pub fn run(settings: &Settings) -> io::Result<()> {
             let next_game = Arc::clone(&next_game);
             let sender = sender.clone();
             let (games, nodes) = (settings.games, settings.nodes);
-            let mut rng = Rng::new(settings.seed ^ (thread_index as u64 + 1));
+            let mut rng = Rng::for_thread(settings.seed, thread_index as u64);
             thread::spawn(move || {
                 let mut searcher = Searcher::new(HASH_MB, Arc::new(AtomicBool::new(false)));
                 // Each game number is handed out once, whichever thread asks first.
@@ -196,8 +196,20 @@ fn random_opening(rng: &mut Rng) -> (Board, Vec<u64>) {
 struct Rng(u64);
 
 impl Rng {
+    #[cfg(test)]
     fn new(seed: u64) -> Rng {
         Rng(seed)
+    }
+
+    /// The generator for one worker thread. Each (seed, thread) pair gets its
+    /// own stream: the seed is scrambled before the thread number goes in, so
+    /// nearby seeds don't share streams. (`seed ^ (thread + 1)` did: seed 1's
+    /// thread 2 equals seed 3's thread 0, which duplicated whole games across
+    /// data files.)
+    fn for_thread(seed: u64, thread: u64) -> Rng {
+        let (_, scrambled) = split_mix(seed);
+        let (_, state) = split_mix(scrambled ^ thread);
+        Rng(state)
     }
 
     /// A number in `0..n`. The tiny bias of `%` doesn't matter for picking moves.
@@ -231,6 +243,16 @@ mod tests {
         // Every position of a game carries the same result.
         assert!(results.iter().all(|r| *r == results[0]));
         assert!(["1.0", "0.5", "0.0"].contains(&results[0]));
+    }
+
+    #[test]
+    fn nearby_seeds_share_no_thread_streams() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..64 {
+            for thread in 0..64 {
+                assert!(seen.insert(Rng::for_thread(seed, thread).0), "seed {seed} thread {thread}");
+            }
+        }
     }
 
     #[test]
