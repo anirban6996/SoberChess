@@ -250,7 +250,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for seed in 0..64 {
             for thread in 0..64 {
-                assert!(seen.insert(Rng::for_thread(seed, thread).0), "seed {seed} thread {thread}");
+                assert!(
+                    seen.insert(Rng::for_thread(seed, thread).0),
+                    "seed {seed} thread {thread}"
+                );
             }
         }
     }
