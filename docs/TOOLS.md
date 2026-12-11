@@ -214,8 +214,9 @@ because the levels are built on top of the full-strength search.
   `master` accepts only pull requests whose `check` and `lab` jobs pass.
 - **Releases** (`.github/workflows/release.yml`) run when a version tag is
   pushed:
-  1. Bump `version` in `Cargo.toml` in a pull request, and merge it.
-  2. On the updated `master`: `git tag v0.2.0 && git push origin v0.2.0`
+  1. Bump `version` in `Cargo.toml` and write the release notes in
+     `docs/releases/v<version>.md`, in a pull request, and merge it.
+  2. On the updated `master`: `git tag -a v0.1.2 -m "SoberChess 0.1.2" && git push origin v0.1.2`
 
   The workflow builds Linux, Windows and macOS binaries and publishes them
-  with checksums. The tag must match the `Cargo.toml` version.
+  with checksums and those notes. The tag must match the `Cargo.toml` version.

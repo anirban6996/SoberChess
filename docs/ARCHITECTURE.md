@@ -103,9 +103,13 @@ Move generation has two stages:
 2. **Legality.** `try_move` clones the board, plays the move, and rejects it
    if `in_check(&next, mover)`. `legal_moves` keeps the ones that pass.
 
-Copying a 280-byte board per move is simple and cheap enough. It is now the
-largest cost in perft; *make/unmake* (undo the move instead of copying) is the
-usual next step. The search
+Copying a 280-byte board per move is simple and safe, but it was the largest
+cost in perft. `Board::make` plays a move in place and returns an `Undo` (the
+captured piece, castling rights, en passant square, half-move clock and hash:
+what the move alone doesn't tell you), and `Board::unmake` restores the board
+exactly. `go perft` uses it and runs about twice as fast as `go perft-copy`
+(about 19.9M vs 9.4–10.7M nodes/s on the Kiwipete position, depth 5). The
+search still copies; moving it to make/unmake is the next step. The search
 calls `try_move` itself, so it never generates a separate legal-move list.
 
 `attackers(board, sq, by)` works *backwards from the target square*: a
