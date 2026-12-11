@@ -36,22 +36,32 @@ INIT_HIDDEN_BIAS = 0.5
 
 
 def load(path):
-    data = np.fromfile(path, dtype=RECORD)
-    pieces = data['pieces'].astype(np.int64)
-    colour, rest = pieces // 384, pieces % 384
-    kind, square = rest // 64, rest % 64
-    # The engine numbers squares a8 = 0 .. h1 = 63 (board.rs); the data a1 = 0.
-    engine_square = square ^ 56
-    # Inputs as nnue.rs's `input`: theirs*384 + kind*64 + square, with the
-    # ranks mirrored for Black's view.
-    white = np.where(pieces == PAD, PAD, colour * 384 + kind * 64 + engine_square)
-    black = np.where(pieces == PAD, PAD, (1 - colour) * 384 + kind * 64 + (engine_square ^ 56))
-    stm = data['stm'].astype(bool)  # True = Black to move
-    ours = np.where(stm[:, None], black, white)
-    theirs = np.where(stm[:, None], white, black)
+    """The records as network inputs, in 16-bit arrays (the indices fit), worked
+    out a chunk at a time so even tens of millions of positions fit in a
+    Colab machine's memory."""
+    data = np.memmap(path, dtype=RECORD, mode='r')
+    n = len(data)
+    ours = np.empty((n, 32), np.int16)
+    theirs = np.empty((n, 32), np.int16)
+    for start in range(0, n, 1_000_000):
+        chunk = data[start:start + 1_000_000]
+        pieces = chunk['pieces'].astype(np.int32)
+        colour, rest = pieces // 384, pieces % 384
+        kind, square = rest // 64, rest % 64
+        # The engine numbers squares a8 = 0 .. h1 = 63 (board.rs); the data a1 = 0.
+        engine_square = square ^ 56
+        # Inputs as nnue.rs's `input`: theirs*384 + kind*64 + square, with the
+        # ranks mirrored for Black's view.
+        empty = pieces == PAD
+        white = np.where(empty, PAD, colour * 384 + kind * 64 + engine_square)
+        black = np.where(empty, PAD, (1 - colour) * 384 + kind * 64 + (engine_square ^ 56))
+        black_to_move = chunk['stm'].astype(bool)[:, None]
+        ours[start:start + len(chunk)] = np.where(black_to_move, black, white)
+        theirs[start:start + len(chunk)] = np.where(black_to_move, white, black)
     score = data['score'].astype(np.float64)
     result = data['result'].astype(np.float64) / 2
-    return ours, theirs, score, result, stm, pieces
+    stm = data['stm'].astype(bool)  # True = Black to move
+    return ours, theirs, score, result, stm, data['pieces']
 
 
 def fit_scale(score, result):
@@ -104,8 +114,8 @@ class Net(torch.nn.Module):
 
     def forward(self, ours, theirs):
         h = self.hidden
-        a = (self.w1(ours).sum(1) + self.b1).clamp(0, 1)
-        b = (self.w1(theirs).sum(1) + self.b1).clamp(0, 1)
+        a = (self.w1(ours.long()).sum(1) + self.b1).clamp(0, 1)
+        b = (self.w1(theirs.long()).sum(1) + self.b1).clamp(0, 1)
         return a @ self.w2[:h] + b @ self.w2[h:] + self.b2
 
 
@@ -145,6 +155,7 @@ def to_bytes(q):
 def integer_eval(q, ours, theirs):
     """The engine's Network::evaluate, in numpy, for checking: centipawns for
     the side to move."""
+    ours, theirs = ours.astype(np.int64), theirs.astype(np.int64)
     w1 = np.vstack([q['w1'].astype(np.int64), np.zeros((1, q['hidden']), np.int64)])
     h, qa = q['hidden'], q['qa']
     a = np.clip(w1[ours].sum(1) + q['b1'], 0, qa)
@@ -201,10 +212,11 @@ def main():
     r_stm = np.where(stm, 1 - result, result)
     target = args.result_weight * r_stm + (1 - args.result_weight) / (1 + np.exp(-s_stm / scale))
 
-    g = lambda x, dt: torch.tensor(x, dtype=dt, device=device)
-    t_ours, t_theirs = g(ours[:cut], torch.int64), g(theirs[:cut], torch.int64)
+    # Inputs stay 16-bit on the GPU too; each batch is widened when used.
+    g = lambda x, dt: torch.as_tensor(np.ascontiguousarray(x)).to(device=device, dtype=dt)
+    t_ours, t_theirs = g(ours[:cut], torch.int16), g(theirs[:cut], torch.int16)
     t_target = g(target[:cut], torch.float32)
-    v_ours, v_theirs = g(ours[cut:], torch.int64), g(theirs[cut:], torch.int64)
+    v_ours, v_theirs = g(ours[cut:], torch.int16), g(theirs[cut:], torch.int16)
     v_target = g(target[cut:], torch.float32)
 
     torch.manual_seed(args.seed)
