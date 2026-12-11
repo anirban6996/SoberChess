@@ -103,9 +103,13 @@ Move generation has two stages:
 2. **Legality.** `try_move` clones the board, plays the move, and rejects it
    if `in_check(&next, mover)`. `legal_moves` keeps the ones that pass.
 
-Copying a 280-byte board per move is simple and cheap enough. It is now the
-largest cost in perft; *make/unmake* (undo the move instead of copying) is the
-usual next step. The search
+Copying a 280-byte board per move is simple and safe, but it was the largest
+cost in perft. `Board::make` plays a move in place and returns an `Undo` (the
+captured piece, castling rights, en passant square, half-move clock and hash:
+what the move alone doesn't tell you), and `Board::unmake` restores the board
+exactly. `go perft` uses it and runs about twice as fast as `go perft-copy`
+(about 19.9M vs 9.4–10.7M nodes/s on the Kiwipete position, depth 5). The
+search still copies; moving it to make/unmake is the next step. The search
 calls `try_move` itself, so it never generates a separate legal-move list.
 
 `attackers(board, sq, by)` works *backwards from the target square*: a
@@ -307,7 +311,7 @@ WebAssembly. See [lab/README.md](../lab/README.md).
 | --- | --- | --- |
 | Unit tests in each file | Regressions in one module: FEN round trips, perft counts for 5 standard positions, the hash after every move against a recompute, mates found, evaluation symmetry, time budgets, UCI sessions | `cargo test --release` |
 | Random-mover match (ignored by default) | A search that loses to random play | `cargo test --release -- --ignored` |
-| `bench 5` node count: **1,281,958** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
+| `bench 5` node count: **191,205** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
 | CI | Formatting, Clippy (`-D warnings`), tests, the lab build | every push and pull request |
 | Games against Stockfish or an older version | Playing strength | `scripts/elo.sh`, [TOOLS.md](TOOLS.md) |
 

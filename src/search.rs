@@ -214,6 +214,11 @@ impl Searcher {
         self.tt = TranspositionTable::new(megabytes);
     }
 
+    /// Empty the transposition table (UCI `Clear Hash`), keeping the rest.
+    pub fn clear_hash(&mut self) {
+        self.tt.clear();
+    }
+
     /// Forget everything learned from the previous game.
     pub fn new_game(&mut self) {
         self.tt.clear();
