@@ -75,6 +75,39 @@ scripts/perft_vs_stockfish.py --depth 4 --seed 9   # deeper, different positions
 Run it after any change to `board.rs` or `movegen.rs`. It needs Stockfish
 (`SF=/path/to/stockfish` if it isn't on PATH).
 
+**Debug builds check the board at every search node.** `cargo test` without
+`--release` turns on `Board::assert_consistent` in both search functions: the
+hash must equal a full recompute, the bitboards must match the grid, and each
+side must have one king. A make/unmake mistake fails right where it happens.
+CI runs the tests both ways.
+
+**Test positions.** `scripts/positions.py` runs the engine on a file of
+positions with known best moves and fails if it plays anything else.
+`tests/positions/anti_engine.txt` holds positions aimed at engine weak spots
+(zugzwang that fools null-move pruning, stalemate traps both ways, the
+50-move rule, back-rank defence) and blunders found in real games. Every
+answer there was checked with Stockfish first.
+
+```sh
+scripts/positions.py tests/positions/anti_engine.txt               # 1 s a position
+scripts/positions.py tests/positions/anti_engine.txt --movetime 200
+scripts/positions.py FILE --option EvalFile=data/nnue.bin          # with a network
+```
+
+**Crashes, time losses and blunders in played games.** `scripts/health.py`
+reads the PGNs from `elo.sh` and `sprt.sh` runs. It lists every game that
+didn't end normally (time forfeit, illegal move, crash, stall) and warning
+lines in the logs, then has Stockfish evaluate every position of the newest
+games and lists SoberChess moves that dropped the evaluation by 200 cp or
+more. The list, with positions, goes to `.elo/health/<time>.txt`; good ones
+become test positions.
+
+```sh
+scripts/health.py --problems-only            # all games, no Stockfish, seconds
+scripts/health.py                            # + blunders in the newest 20 games of each run
+scripts/health.py --games 100 --nodes 500000 .elo/runs/<run>/sf2100.pgn
+```
+
 ## Debugging
 
 **gdb in a terminal** (`rust-gdb` adds Rust pretty-printers). Write the
