@@ -301,7 +301,7 @@ At level 20 both are off, and `bench` is unaffected.
 | --- | --- | --- |
 | Unit tests in each file | Regressions in one module: FEN round trips, perft counts for 5 standard positions, the hash after every move against a recompute, mates found, evaluation symmetry, time budgets, UCI sessions | `cargo test --release` |
 | Random-mover match (ignored by default) | A search that loses to random play | `cargo test --release -- --ignored` |
-| `bench 5` node count: **448,065** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
+| `bench 5` node count: **58,803** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
 | CI | Formatting, Clippy (`-D warnings`), tests, bench | every push and pull request |
 | Games against Stockfish or an older version | Playing strength | `scripts/elo.sh`, [TOOLS.md](TOOLS.md) |
 
