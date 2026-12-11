@@ -167,7 +167,7 @@ each) but only hold 0–63.
 1. Make them `u8`, and fix every compiler error. The errors are the lesson:
    each one is a place that depended on the type.
 2. `Entry` gets smaller too. Measure `bench`. The node count must stay at
-   1,281,958, and nodes per second should go up.
+   191,205, and nodes per second should go up.
 
 **C. Watch the race condition.** Add `quit` as a third line of
 `target/search.in`. Run it in gdb with a breakpoint on `negamax_node`, and
