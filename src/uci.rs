@@ -19,6 +19,23 @@ use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
 use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
 
+/// The network loaded on `uci` if it's there (see `set_eval_file`).
+/// origin: guess — the name of our net files.
+const DEFAULT_EVAL_FILE: &str = "sober.nnue";
+
+/// `path` as given if it's a file, else (when relative) next to the engine.
+fn find_file(path: &str) -> Option<String> {
+    let given = std::path::Path::new(path);
+    if given.is_file() {
+        return Some(path.to_string());
+    }
+    if given.is_absolute() {
+        return None;
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join(given);
+    beside.is_file().then(|| beside.display().to_string())
+}
+
 const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
 const ENGINE_AUTHOR: &str = "Anirban Bose";
 
@@ -97,6 +114,8 @@ struct Engine {
     move_overhead: u64,
     /// The loaded NNUE (`EvalFile`), or `None` for the hand-written evaluation.
     network: Option<Arc<Network>>,
+    /// Whether `DEFAULT_EVAL_FILE` has been looked for (once, on `uci`).
+    default_net_tried: bool,
 }
 
 impl Engine {
@@ -114,7 +133,48 @@ impl Engine {
             move_overhead: MOVE_OVERHEAD_MS,
             elo: MAX_ELO,
             network: None,
+            default_net_tried: false,
         }
+    }
+
+    /// `EvalFile`: a network file, or empty for the hand-written evaluation.
+    /// A relative path is looked for in the working directory, then next to
+    /// the engine, so a `sober.nnue` beside the binary just works. The
+    /// default file being missing is fine (hand-written evaluation); any other
+    /// file that can't be loaded is an error, and the evaluation stays as it was.
+    fn set_eval_file(&mut self, value: &str) {
+        let network = match value {
+            "" | "<empty>" => None,
+            path => {
+                match find_file(path).map(|p| (Network::load(&p), p)) {
+                    Some((Ok(net), p)) => {
+                        let hidden = net.hidden;
+                        send(
+                            &self.out,
+                            format!("info string NNUE loaded: {p}, {hidden} hidden"),
+                        );
+                        Some(Arc::new(net))
+                    }
+                    Some((Err(e), _)) => {
+                        send(
+                            &self.out,
+                            format!("info string error: {e}; keeping the current evaluation"),
+                        );
+                        return;
+                    }
+                    None if path == DEFAULT_EVAL_FILE => None,
+                    None => {
+                        send(
+                        &self.out,
+                        format!("info string error: can't find {path}; keeping the current evaluation"),
+                    );
+                        return;
+                    }
+                }
+            }
+        };
+        self.searcher().set_network(network.clone());
+        self.network = network;
     }
 
     fn apply_strength(&mut self) {
@@ -166,12 +226,18 @@ impl Engine {
                         "option name UCI_Elo type spin default {MAX_ELO} min {MIN_ELO} max {MAX_ELO}"
                     ),
                 );
-                // Empty: the hand-written evaluation. A path: an NNUE file
-                // made by trainer/train.py.
+                // A path: an NNUE file made by trainer/train.py. Empty: the
+                // hand-written evaluation.
                 send(
                     &self.out,
-                    "option name EvalFile type string default <empty>",
+                    format!("option name EvalFile type string default {DEFAULT_EVAL_FILE}"),
                 );
+                // The default net, if it's there. Done on `uci`, which every
+                // GUI sends first, so a later `setoption EvalFile` overrides it.
+                if !self.default_net_tried {
+                    self.default_net_tried = true;
+                    self.set_eval_file(DEFAULT_EVAL_FILE);
+                }
                 send(&self.out, "uciok");
             }
             "isready" => send(&self.out, "readyok"),
@@ -284,30 +350,7 @@ impl Engine {
                     format!("info string error: bad UCI_Elo '{value}'"),
                 ),
             },
-            "evalfile" => {
-                let network = match value.trim() {
-                    "" | "<empty>" => None,
-                    path => match Network::load(path) {
-                        Ok(net) => {
-                            let hidden = net.hidden;
-                            send(
-                                &self.out,
-                                format!("info string NNUE loaded: {path}, {hidden} hidden"),
-                            );
-                            Some(Arc::new(net))
-                        }
-                        Err(e) => {
-                            send(
-                                &self.out,
-                                format!("info string error: {e}; keeping the current evaluation"),
-                            );
-                            return;
-                        }
-                    },
-                };
-                self.searcher().set_network(network.clone());
-                self.network = network;
-            }
+            "evalfile" => self.set_eval_file(value.trim()),
             _ => send(&self.out, format!("info string unknown option: {name}")),
         }
     }
@@ -472,6 +515,11 @@ mod tests {
 
         let bad = session("setoption name EvalFile value /no/such/file\n");
         assert!(bad.contains("info string error"), "{bad}");
+
+        // The default name, missing: quietly the hand-written evaluation.
+        let quiet = session("setoption name EvalFile value sober-test-missing-default.nnue\n");
+        assert!(quiet.contains("can't find"), "{quiet}");
+        assert!(session("uci\n").contains("option name EvalFile type string default sober.nnue"));
     }
 
     fn bestmove(output: &str) -> &str {
