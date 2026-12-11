@@ -1,7 +1,7 @@
 # Runs on every push to master and every pull request, including pull
 # requests from forks. Those run with read-only permissions and no secrets, and
 # GitHub waits for the owner's approval before a first-time contributor's run.
-# Lints and the lab run on Linux only; the tests also run on Windows and macOS,
+# Lints run on Linux only; the tests also run on Windows and macOS,
 # which contributors use and the release builds for. The repo is public, so
 # GitHub-hosted runners cost nothing.
 name: CI
@@ -67,28 +67,3 @@ jobs:
 
       - name: Bench
         run: cargo run --release --locked -- bench 5
-
-  # lab/ compiles the same src/ files to WebAssembly with the `sober_lab` hooks
-  # switched on, so an engine change can break it without breaking the engine.
-  lab:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust with the WebAssembly target
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup target add wasm32-unknown-unknown
-
-      - name: Formatting
-        working-directory: lab
-        run: cargo fmt --check
-
-      - name: Lints
-        working-directory: lab
-        run: cargo clippy --release --locked -- -D warnings
-
-      - name: Build
-        working-directory: lab
-        run: cargo build --release --locked

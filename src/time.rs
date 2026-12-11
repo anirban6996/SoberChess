@@ -8,9 +8,13 @@ use crate::piece::Color;
 // Tuning parameters
 // ---------------------------------------------------------------------------
 
-/// Kept in reserve for GUI/OS latency, so we never lose on time.
+/// Kept in reserve for GUI/OS latency, so we never lose on time. The UCI
+/// option `Move Overhead` changes it.
 /// origin: guess. Measured safe: no time losses in 438 games (scripts/timing.py).
-const MOVE_OVERHEAD_MS: u64 = 30;
+pub const MOVE_OVERHEAD_MS: u64 = 30;
+/// The largest `Move Overhead` accepted, in milliseconds.
+/// origin: guess — far more than any real GUI or network needs.
+pub const MAX_MOVE_OVERHEAD_MS: u64 = 5_000;
 /// Assume this many moves remain when the GUI doesn't send `movestogo`.
 /// origin: copied — folklore value found in many engines and tutorials.
 const DEFAULT_MOVES_TO_GO: u64 = 30;
@@ -37,6 +41,9 @@ pub struct Limits {
     pub binc: Option<u64>,
     pub movestogo: Option<u64>,
     pub infinite: bool,
+    /// Milliseconds kept in reserve per move; `None` means MOVE_OVERHEAD_MS.
+    /// Set from the `Move Overhead` option, not from `go`.
+    pub move_overhead: Option<u64>,
 }
 
 impl Limits {
@@ -82,8 +89,9 @@ pub fn plan(limits: &Limits, side: Color) -> TimeBudget {
     if limits.infinite {
         return TimeBudget::UNLIMITED;
     }
+    let overhead = limits.move_overhead.unwrap_or(MOVE_OVERHEAD_MS);
     if let Some(movetime) = limits.movetime {
-        let t = Duration::from_millis(movetime.saturating_sub(MOVE_OVERHEAD_MS).max(1));
+        let t = Duration::from_millis(movetime.saturating_sub(overhead).max(1));
         return TimeBudget {
             soft: Some(t),
             hard: Some(t),
@@ -100,7 +108,7 @@ pub fn plan(limits: &Limits, side: Color) -> TimeBudget {
     let increment = increment.unwrap_or(0);
     let moves_to_go = limits.movestogo.unwrap_or(DEFAULT_MOVES_TO_GO);
 
-    let usable = clock.saturating_sub(MOVE_OVERHEAD_MS).max(1);
+    let usable = clock.saturating_sub(overhead).max(1);
     let max_per_move = (usable / MAX_CLOCK_FRACTION).max(1);
     let soft = (usable / moves_to_go + increment * INCREMENT_SHARE.0 / INCREMENT_SHARE.1)
         .clamp(1, max_per_move);
@@ -126,6 +134,22 @@ mod tests {
         assert_eq!(limits.winc, Some(1_000));
         assert_eq!(limits.depth, Some(7));
         assert!(!limits.infinite);
+    }
+
+    #[test]
+    fn move_overhead_is_kept_in_reserve() {
+        let limits = |overhead| Limits {
+            wtime: Some(10_000),
+            move_overhead: overhead,
+            ..Limits::default()
+        };
+        let default = plan(&limits(None), Color::White);
+        let large = plan(&limits(Some(1_000)), Color::White);
+        assert_eq!(default, plan(&limits(Some(MOVE_OVERHEAD_MS)), Color::White));
+        assert!(large.soft < default.soft && large.hard < default.hard);
+        // With all the clock reserved, still at least a millisecond.
+        let all = plan(&limits(Some(20_000)), Color::White);
+        assert_eq!(all.hard, Some(Duration::from_millis(1)));
     }
 
     #[test]

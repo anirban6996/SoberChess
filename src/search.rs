@@ -13,11 +13,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(not(sober_lab))]
 use std::time::Instant;
-
-#[cfg(sober_lab)]
-use crate::clock::Instant;
 
 use crate::board::Board;
 use crate::eval::evaluate;
@@ -67,15 +63,6 @@ const CHECK_INTERVAL: u64 = 2048;
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-/// Hooks for the browser lab (`lab/`), which records the search tree. They
-/// compile to nothing in the engine itself.
-macro_rules! lab {
-    ($($hook:tt)*) => {
-        #[cfg(sober_lab)]
-        crate::trace::$($hook)*;
-    };
-}
 
 // origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
 // real evaluation, with room below MATE for MAX_PLY mate distances.
@@ -214,6 +201,11 @@ impl Searcher {
         self.tt = TranspositionTable::new(megabytes);
     }
 
+    /// Empty the transposition table (UCI `Clear Hash`), keeping the rest.
+    pub fn clear_hash(&mut self) {
+        self.tt.clear();
+    }
+
     /// Forget everything learned from the previous game.
     pub fn new_game(&mut self) {
         self.tt.clear();
@@ -264,7 +256,6 @@ impl Searcher {
                 self.node_limit = handicap_limit;
             }
             self.seldepth = 0;
-            lab!(iteration(depth));
             // Aspiration window: search a narrow window around the last score.
             // If the score falls outside it, widen that side and search again,
             // twice as wide each time.
@@ -281,10 +272,8 @@ impl Searcher {
                     break score;
                 }
                 if score <= alpha {
-                    lab!(note("aspiration fail low"));
                     alpha = (alpha - delta).max(-INFINITY);
                 } else if score >= beta {
-                    lab!(note("aspiration fail high"));
                     beta = (beta + delta).min(INFINITY);
                 } else {
                     break score;
@@ -332,15 +321,9 @@ impl Searcher {
         Some(best_move)
     }
 
-    /// Every main-search node enters here (a seam for the lab's tracer).
-    fn negamax(&mut self, board: &mut Board, depth: i32, alpha: i32, beta: i32, ply: usize) -> i32 {
-        lab!(enter(false, ply, depth, alpha, beta));
-        let score = self.negamax_node(board, depth, alpha, beta, ply);
-        lab!(exit(score));
-        score
-    }
-
-    fn negamax_node(
+    /// The main search: alpha-beta (negamax form) with a principal-variation
+    /// window, to `depth` plies, then quiescence.
+    fn negamax(
         &mut self,
         board: &mut Board,
         depth: i32,
@@ -360,7 +343,6 @@ impl Searcher {
         let is_root = ply == 0;
         if !is_root {
             if self.is_draw(board) {
-                lab!(note("draw"));
                 return 0;
             }
             // Mate-distance pruning: no line from here can beat a mate already found
@@ -368,7 +350,6 @@ impl Searcher {
             alpha = alpha.max(-MATE + ply as i32);
             beta = beta.min(MATE - ply as i32 - 1);
             if alpha >= beta {
-                lab!(note("mate-distance prune"));
                 return alpha;
             }
         }
@@ -393,7 +374,6 @@ impl Searcher {
                 Bound::Upper => score <= alpha,
             };
             if usable {
-                lab!(note("TT cutoff"));
                 return score;
             }
         }
@@ -417,7 +397,6 @@ impl Searcher {
             && beta.abs() < MATE_BOUND
             && static_eval - RFP_MARGIN * depth >= beta
         {
-            lab!(note("reverse futility prune"));
             return static_eval;
         }
 
@@ -434,7 +413,6 @@ impl Searcher {
             && has_pieces(board, board.side)
             && static_eval >= beta
         {
-            lab!(note("null move"));
             self.path.push(board.hash);
             let undo = board.make_null();
             self.null_moves[ply] = true;
@@ -452,7 +430,6 @@ impl Searcher {
                 return 0;
             }
             if score >= beta {
-                lab!(note("null-move cutoff"));
                 // A mate found after passing isn't a real mate.
                 return if score >= MATE_BOUND { beta } else { score };
             }
@@ -497,7 +474,6 @@ impl Searcher {
                 && best_score > -MATE_BOUND
                 && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
             {
-                lab!(note("late move prune"));
                 board.unmake(m, undo);
                 continue;
             }
@@ -517,14 +493,12 @@ impl Searcher {
                 && alpha.abs() < MATE_BOUND
                 && static_eval + FUTILITY_MARGIN * depth <= alpha
             {
-                lab!(note("futility prune"));
                 board.unmake(m, undo);
                 continue;
             }
 
             self.path.push(parent_hash);
             let score = if legal_moves == 1 {
-                lab!(edge(m, scores[i], "full window"));
                 -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             } else {
                 // Late move reduction: a quiet move this late in the ordering
@@ -538,7 +512,6 @@ impl Searcher {
                     && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
-                    lab!(edge(m, scores[i], "reduced"));
                     probe = -self.negamax(
                         board,
                         depth - 1 - LMR_REDUCTION,
@@ -550,11 +523,9 @@ impl Searcher {
                 // Zero-window search: just prove the move is no better than
                 // alpha. Skipped if the reduced search already did.
                 if probe > alpha {
-                    lab!(edge(m, scores[i], "zero window"));
                     probe = -self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1);
                 }
                 if probe > alpha && probe < beta {
-                    lab!(edge(m, scores[i], "re-search"));
                     -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
                 } else {
                     probe
@@ -583,7 +554,6 @@ impl Searcher {
         }
 
         if legal_moves == 0 {
-            lab!(note(if in_check { "checkmate" } else { "stalemate" }));
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
@@ -606,14 +576,7 @@ impl Searcher {
 
     /// Searches captures and promotions only (all moves when in check) until the
     /// position is quiet, so the static evaluation isn't fooled by a hanging piece.
-    fn quiescence(&mut self, board: &mut Board, alpha: i32, beta: i32, ply: usize) -> i32 {
-        lab!(enter(true, ply, 0, alpha, beta));
-        let score = self.quiescence_node(board, alpha, beta, ply);
-        lab!(exit(score));
-        score
-    }
-
-    fn quiescence_node(&mut self, board: &mut Board, mut alpha: i32, beta: i32, ply: usize) -> i32 {
+    fn quiescence(&mut self, board: &mut Board, mut alpha: i32, beta: i32, ply: usize) -> i32 {
         self.pv[ply].clear();
         if self.should_stop() {
             return 0;
@@ -633,7 +596,6 @@ impl Searcher {
             // "Stand pat": the side to move can usually decline to capture.
             let stand_pat = self.evaluate(board);
             if stand_pat >= beta {
-                lab!(note("stand pat"));
                 return stand_pat;
             }
             alpha = alpha.max(stand_pat);
@@ -670,7 +632,6 @@ impl Searcher {
                 board.unmake(moves[i], undo);
                 continue;
             }
-            lab!(edge(moves[i], scores[i], "capture"));
             let score = -self.quiescence(board, -beta, -alpha, ply + 1);
             board.unmake(moves[i], undo);
             if self.stopped {

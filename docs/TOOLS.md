@@ -17,7 +17,7 @@ Then decide what kind of change it was:
 
 | Change | bench 5 node count | Then |
 | --- | --- | --- |
-| Refactor, rename, speed-up, docs | must stay **1,281,958** | commit |
+| Refactor, rename, speed-up, docs | must stay **58,803** | commit |
 | Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
 | Move generation | will usually stay the same | the perft tests and `scripts/perft_vs_stockfish.py` must pass |
 
@@ -120,7 +120,7 @@ rust-gdb target/debug/sober-chess
 ```
 
 ```
-(gdb) break sober_chess::search::Searcher::negamax_node
+(gdb) break sober_chess::search::Searcher::negamax
 (gdb) run < target/search.in
 (gdb) bt                    # call stack
 (gdb) info locals
@@ -137,20 +137,6 @@ Use the debug build: in release builds, variables are optimised away and
 lines run out of order. Any editor with a gdb or LLDB debugger can do the
 same: point it at `target/debug/sober-chess` with `target/search.in` as
 standard input.
-
-## The lab: watch the engine think
-
-```sh
-lab/build.sh serve      # http://localhost:8000
-```
-
-The engine compiled to WebAssembly, with three views:
-- the evaluation, term by term;
-- the search tree, node by node;
-- perft, split by move.
-
-It's built from your `src/`, so rebuild it after changes. See
-[lab/README.md](../lab/README.md).
 
 ## Measuring strength
 
@@ -241,14 +227,14 @@ because the levels are built on top of the full-strength search.
   pull request:
   - formatting, Clippy, the tests (including the random-mover match) and
     `bench 5`;
-  - in a second job, the lab's formatting, Clippy and WebAssembly build;
   - and the tests and bench again on Windows and macOS (not required to merge).
 
-  `master` accepts only pull requests whose `check` and `lab` jobs pass.
+  `master` accepts only pull requests whose `check` job passes.
 - **Releases** (`.github/workflows/release.yml`) run when a version tag is
   pushed:
-  1. Bump `version` in `Cargo.toml` in a pull request, and merge it.
-  2. On the updated `master`: `git tag v0.2.0 && git push origin v0.2.0`
+  1. Bump `version` in `Cargo.toml` and write the release notes in
+     `docs/releases/v<version>.md`, in a pull request, and merge it.
+  2. On the updated `master`: `git tag -a v0.1.2 -m "SoberChess 0.1.2" && git push origin v0.1.2`
 
   The workflow builds Linux, Windows and macOS binaries and publishes them
-  with checksums. The tag must match the `Cargo.toml` version.
+  with checksums and those notes. The tag must match the `Cargo.toml` version.

@@ -150,12 +150,9 @@ first.
 - [ ] **Pondering** (`go ponder`, `ponderhit`): think on the opponent's time.
   Today `ponderhit` is accepted but ignored. Needs the clock to start at
   `ponderhit`, not at `go ponder`. SPRT with pondering on for both sides.
-- [ ] **`Move Overhead` option**: the time safety margin, now fixed at
-  `MOVE_OVERHEAD_MS` (30 ms). Slow GUIs and online play need more.
+- [x] **`Move Overhead` option**: the time safety margin, 0–5000 ms
+  (default `MOVE_OVERHEAD_MS`, 30 ms). Slow GUIs and online play need more.
 - [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search
   each root move outside the previous best lines.
-- [ ] **`Clear Hash`** button: clear the transposition table without a new
-  game.
+- [x] **`Clear Hash`** button: empties the transposition table without a new game.
 - [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.
-- [ ] **`UCI_Chess960`**: Fischer Random. Castling has to work from any
-  rook and king squares, in FEN (Shredder/X-FEN) and in move strings.

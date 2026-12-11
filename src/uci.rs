@@ -16,7 +16,7 @@ use crate::eval::evaluate;
 use crate::movegen::{legal_moves, perft, perft_unmake, try_move};
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
-use crate::time::Limits;
+use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
 
 const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
 const ENGINE_AUTHOR: &str = "Anirban Bose";
@@ -93,6 +93,7 @@ struct Engine {
     skill_level: u32,
     limit_strength: bool,
     elo: u32,
+    move_overhead: u64,
 }
 
 impl Engine {
@@ -107,6 +108,7 @@ impl Engine {
             out,
             skill_level: MAX_LEVEL,
             limit_strength: false,
+            move_overhead: MOVE_OVERHEAD_MS,
             elo: MAX_ELO,
         }
     }
@@ -141,6 +143,13 @@ impl Engine {
                     &self.out,
                     format!(
                         "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
+                    ),
+                );
+                send(&self.out, "option name Clear Hash type button");
+                send(
+                    &self.out,
+                    format!(
+                        "option name Move Overhead type spin default {MOVE_OVERHEAD_MS} min 0 max {MAX_MOVE_OVERHEAD_MS}"
                     ),
                 );
                 send(
@@ -214,14 +223,13 @@ impl Engine {
     }
 
     fn set_option(&mut self, args: &[&str]) {
-        // setoption name <name> value <value>
-        let name_at = args.iter().position(|&t| t == "name");
-        let value_at = args.iter().position(|&t| t == "value");
-        let (Some(n), Some(v)) = (name_at, value_at) else {
+        // setoption name <name> [value <value>]: buttons have no value.
+        let Some(n) = args.iter().position(|&t| t == "name") else {
             return;
         };
-        let name = args[n + 1..v].join(" ");
-        let value = args[v + 1..].join(" ");
+        let value_at = args.iter().position(|&t| t == "value");
+        let name = args[n + 1..value_at.unwrap_or(args.len())].join(" ");
+        let value = value_at.map_or(String::new(), |v| args[v + 1..].join(" "));
 
         self.stop_search();
         match name.to_ascii_lowercase().as_str() {
@@ -237,6 +245,14 @@ impl Engine {
                 Err(_) => send(
                     &self.out,
                     format!("info string error: bad Skill Level '{value}'"),
+                ),
+            },
+            "clear hash" => self.searcher().clear_hash(),
+            "move overhead" => match value.parse::<u64>() {
+                Ok(ms) => self.move_overhead = ms.min(MAX_MOVE_OVERHEAD_MS),
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad Move Overhead '{value}'"),
                 ),
             },
             "uci_limitstrength" => {
@@ -257,7 +273,8 @@ impl Engine {
         }
     }
 
-    fn start_search(&mut self, limits: Limits) {
+    fn start_search(&mut self, mut limits: Limits) {
+        limits.move_overhead = Some(self.move_overhead);
         let mut searcher = self.searcher.take().expect("no search running");
         let board = self.position.board.clone();
         let history = self.position.history.clone();
@@ -476,10 +493,26 @@ mod tests {
     }
 
     #[test]
+    fn clear_hash_button() {
+        assert!(session("uci\n").contains("option name Clear Hash type button"));
+        // A button has no value; after a search, clearing must be accepted
+        // silently and the engine must still search.
+        let out = session(
+            "position startpos\ngo depth 3\nisready\nsetoption name Clear Hash\nisready\ngo depth 2\nisready\n",
+        );
+        assert!(
+            !out.contains("unknown option") && !out.contains("error"),
+            "{out}"
+        );
+        assert_eq!(out.matches("bestmove").count(), 2, "{out}");
+    }
+
+    #[test]
     fn strength_options() {
         let out = session("uci\n");
         assert!(out.contains("option name Skill Level type spin default 20 min 1 max 20"));
         assert!(out.contains("option name UCI_LimitStrength type check default false"));
+        assert!(out.contains("option name Move Overhead type spin default 30 min 0 max 5000"));
         assert!(out.contains("option name UCI_Elo type spin"));
 
         // The weakest level still finishes depth 1 and plays a legal move,
