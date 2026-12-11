@@ -82,6 +82,23 @@ const NULL_MOVE_REDUCTION: i32 = 2;
 /// origin: derived — from NULL_MOVE_REDUCTION.
 const NULL_MOVE_MIN_DEPTH: i32 = NULL_MOVE_REDUCTION + 1;
 
+/// Reverse futility pruning: at depth `d`, a node whose static evaluation is
+/// at least `d × RFP_MARGIN` above beta is assumed to stay above it.
+/// origin: guess — about a pawn per remaining ply. To be tuned by SPRT.
+const RFP_MARGIN: i32 = 100;
+/// Only this close to the leaves: deeper, the margin stops being a safe bet.
+/// origin: guess. To be tuned by SPRT.
+const RFP_MAX_DEPTH: i32 = 6;
+
+/// Aspiration windows: from this depth on, each iteration starts with a
+/// window this wide on either side of the previous iteration's score.
+/// origin: guess. To be tuned by SPRT.
+const ASPIRATION_WINDOW: i32 = 25;
+/// Shallow iterations are cheap and their scores jump around, so they use
+/// the full window.
+/// origin: guess.
+const ASPIRATION_MIN_DEPTH: i32 = 4;
+
 /// Late move reductions: moves this far down the ordered list are searched
 /// shallower first. Moves before it (the hash move, captures, killers and the
 /// best-scoring quiet moves) always get the full depth.
@@ -221,13 +238,39 @@ impl Searcher {
             .unwrap_or(MAX_PLY as i32 - 1)
             .clamp(1, MAX_PLY as i32 - 1);
 
+        let mut previous_score: i32 = 0;
         for depth in 1..=max_depth {
             if depth == 2 {
                 self.node_limit = handicap_limit;
             }
             self.seldepth = 0;
             lab!(iteration(depth));
-            let score = self.negamax(board, depth, -INFINITY, INFINITY, 0);
+            // Aspiration window: search a narrow window around the last score.
+            // If the score falls outside it, widen that side and search again,
+            // twice as wide each time.
+            let mut delta = ASPIRATION_WINDOW;
+            let (mut alpha, mut beta) =
+                if depth >= ASPIRATION_MIN_DEPTH && previous_score.abs() < MATE_BOUND {
+                    (previous_score - delta, previous_score + delta)
+                } else {
+                    (-INFINITY, INFINITY)
+                };
+            let score = loop {
+                let score = self.negamax(board, depth, alpha, beta, 0);
+                if self.stopped {
+                    break score;
+                }
+                if score <= alpha {
+                    lab!(note("aspiration fail low"));
+                    alpha = (alpha - delta).max(-INFINITY);
+                } else if score >= beta {
+                    lab!(note("aspiration fail high"));
+                    beta = (beta + delta).min(INFINITY);
+                } else {
+                    break score;
+                }
+                delta *= 2;
+            };
 
             // An interrupted iteration still searched the previous best move first,
             // so any move it settled on is at least as good.
@@ -238,6 +281,7 @@ impl Searcher {
                 break;
             }
 
+            previous_score = score;
             on_iteration(&Report {
                 depth,
                 seldepth: self.seldepth,
@@ -332,20 +376,41 @@ impl Searcher {
             }
         }
 
+        // Zero-window nodes only need to know "above beta or not", so they can
+        // take the shortcuts below; full-window nodes need an exact score.
+        let zero_window = beta - alpha == 1;
+        // The static evaluation, for the pruning decisions. Not computed in
+        // check, where the position is too sharp for it to mean much.
+        let static_eval = if in_check {
+            -INFINITY
+        } else {
+            self.evaluate(board)
+        };
+
+        // Reverse futility pruning: near the leaves, if we're so far above beta
+        // that even losing a margin per remaining ply keeps us there, stop.
+        if zero_window
+            && !in_check
+            && depth <= RFP_MAX_DEPTH
+            && beta.abs() < MATE_BOUND
+            && static_eval - RFP_MARGIN * depth >= beta
+        {
+            lab!(note("reverse futility prune"));
+            return static_eval;
+        }
+
         // Null-move pruning: let the opponent move twice in a row. If we're still
         // above beta after a shallower search, a real move would almost surely
         // be too, so skip this node. Not when in check (passing would be
-        // illegal), not in full-window nodes (their exact score matters), not
-        // right after another null move, and not with only pawns left, where
-        // being forced to move can be the problem (zugzwang).
-        let zero_window = beta - alpha == 1;
+        // illegal), not right after another null move, and not with only pawns
+        // left, where being forced to move can be the problem (zugzwang).
         if zero_window
             && !in_check
             && depth >= NULL_MOVE_MIN_DEPTH
             && !self.null_move_at(ply.wrapping_sub(1))
             && beta.abs() < MATE_BOUND
             && has_pieces(board, board.side)
-            && self.evaluate(board) >= beta
+            && static_eval >= beta
         {
             let mut child = board.clone();
             child.make_null_move();
@@ -553,14 +618,14 @@ impl Searcher {
         self.stopped
     }
 
-    /// 50-move rule, repetition (one repeat counts, which is standard inside a
-    /// search) and insufficient material.
     /// Whether the move made at `ply` was a null move. `usize::MAX` (the root's
     /// parent) is never one.
     fn null_move_at(&self, ply: usize) -> bool {
         self.null_moves.get(ply).copied().unwrap_or(false)
     }
 
+    /// 50-move rule, repetition (one repeat counts, which is standard inside a
+    /// search) and insufficient material.
     fn is_draw(&self, board: &Board) -> bool {
         if board.is_insufficient_material() {
             return true;
@@ -639,8 +704,6 @@ fn pick_next(moves: &mut [Move], scores: &mut [i32], index: usize) {
     scores.swap(index, best);
 }
 
-/// Mate scores are stored relative to the node (not the root), so they stay
-/// correct when the same position is reached at a different ply.
 /// Whether the move that led to `child` gives check.
 fn gives_check(child: &Board) -> bool {
     in_check(child, child.side)
@@ -660,6 +723,8 @@ fn has_pieces(board: &Board, side: Color) -> bool {
     .any(|&kind| p[kind.index()] != 0)
 }
 
+/// Mate scores are stored relative to the node (not the root), so they stay
+/// correct when the same position is reached at a different ply.
 fn score_to_tt(score: i32, ply: usize) -> i32 {
     if score >= MATE_BOUND {
         score + ply as i32

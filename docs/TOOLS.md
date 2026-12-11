@@ -17,7 +17,7 @@ Then decide what kind of change it was:
 
 | Change | bench 5 node count | Then |
 | --- | --- | --- |
-| Refactor, rename, speed-up, docs | must stay **1,281,958** | commit |
+| Refactor, rename, speed-up, docs | must stay **191,205** | commit |
 | Search or evaluation change | will change | prove it's stronger (below), then commit with the new count in the message |
 | Move generation | will usually stay the same | the perft tests and `scripts/perft_vs_stockfish.py` must pass |
 
