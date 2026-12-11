@@ -9,9 +9,9 @@ Everything needed to check or redo it is in the GitHub release
 network, its training log and a check file. The data card is in
 [DATA.md](DATA.md).
 
-**Status (2026-12-11):** trained and verified to load and evaluate exactly
-in the engine (PR #33, `EvalFile`). **Its playing strength is not measured
-yet**; an SPRT against the hand-written evaluation is running.
+**Status (2026-12-11):** trained, verified to evaluate exactly as the trainer
+does in the engine (PR #33, `EvalFile`), and **+83.4 ± 21.7 Elo stronger than
+the hand-written evaluation** (SPRT passed, 836 games).
 
 ## The method
 
@@ -95,10 +95,20 @@ promotions, null moves) found no difference.
 
 ### 8. Strength
 
-Not measured yet. Planned: SPRT, net v1.1 vs the hand-written evaluation, same
-build, 8+0.08, our usual settings. The net searches at about 62% of the
-hand-written evaluation's speed (no SIMD yet), so it has to evaluate
-better to come out ahead.
+SPRT, net v1.1 vs the hand-written evaluation: the same build (PR #33), one
+side with `EvalFile`, 8+0.08, our usual settings, gain bounds [0, 5].
+
+| | |
+|---|---|
+| Games | 836 (W 420, L 223, D 193) |
+| **Elo** | **+83.44 ± 21.68** |
+| Pentanomial [0, 0.5, 1, 1.5, 2] | 34, 52, 124, 99, 109 |
+| LLR | 2.95: **passed** |
+
+On the main test VM, 16 games at a time; 0 losses on time. A laptop run of
+the same match agreed (+76.5 ± 35.4, 300 games). The net searches at about
+62% of the hand-written evaluation's speed (no SIMD yet) and still wins
+clearly: it evaluates that much better.
 
 ## Bugs, limitations and lessons
 
