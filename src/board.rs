@@ -253,6 +253,28 @@ impl Board {
 
     /// Hash computed from scratch. `make_move` updates `hash` incrementally;
     /// this is the reference it must agree with.
+    /// Panics if the board's parts disagree: the hash with a full recompute,
+    /// the bitboards with the grid, or a side without exactly one king. The
+    /// search calls it at every node in debug builds (`cargo test` without
+    /// `--release`), so a make/unmake mistake is caught where it happens.
+    #[cfg(debug_assertions)]
+    pub fn assert_consistent(&self) {
+        let mut pieces = [[0; 6]; 2];
+        for (square, piece) in self.grid.iter().enumerate() {
+            if let Some(p) = piece {
+                pieces[p.color.index()][p.kind.index()] |= 1u64 << square;
+            }
+        }
+        assert_eq!(self.pieces, pieces, "bitboards vs grid: {}", self.to_fen());
+        for color in 0..2 {
+            let all = pieces[color].iter().fold(0, |a, b| a | b);
+            assert_eq!(self.colors[color], all, "colors vs grid: {}", self.to_fen());
+            let kings = pieces[color][PieceType::King.index()].count_ones();
+            assert_eq!(kings, 1, "king count: {}", self.to_fen());
+        }
+        assert_eq!(self.hash, self.compute_hash(), "hash: {}", self.to_fen());
+    }
+
     pub fn compute_hash(&self) -> u64 {
         let mut hash = 0;
         for (square, piece) in self.grid.iter().enumerate() {
@@ -272,8 +294,8 @@ impl Board {
 
     /// Applies a move for the side to move, without checking legality.
     pub fn make_move(&mut self, m: Move) {
-        let actor = self.grid[m.from].expect("make_move: no piece on from-square");
-        let captured = self.grid[m.to];
+        let actor = self.grid[m.from()].expect("make_move: no piece on from-square");
+        let captured = self.grid[m.to()];
 
         // XOR out the state that is about to change.
         self.hash ^= KEYS.castling[self.castling.bits()];
@@ -281,19 +303,19 @@ impl Board {
             self.hash ^= KEYS.en_passant_file[ep % 8];
         }
         if captured.is_some() {
-            self.remove_piece(m.to);
+            self.remove_piece(m.to());
         }
 
         match m.flag {
             MoveFlag::EnPassant => {
                 let victim_square = match actor.color {
-                    Color::White => m.to + 8,
-                    Color::Black => m.to - 8,
+                    Color::White => m.to() + 8,
+                    Color::Black => m.to() - 8,
                 };
                 self.remove_piece(victim_square).expect("en passant victim");
             }
-            MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 3, m.from + 1),
-            MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 4, m.from - 1),
+            MoveFlag::KingsideCastle => self.move_castling_rook(m.from() + 3, m.from() + 1),
+            MoveFlag::QueensideCastle => self.move_castling_rook(m.from() - 4, m.from() - 1),
             _ => {}
         }
 
@@ -301,15 +323,15 @@ impl Board {
             MoveFlag::Promotion(kind) => Piece::new(kind, actor.color),
             _ => actor,
         };
-        self.remove_piece(m.from);
-        self.put_piece(placed, m.to);
+        self.remove_piece(m.from());
+        self.put_piece(placed, m.to());
 
-        self.castling.update_for_square(m.from);
-        self.castling.update_for_square(m.to);
+        self.castling.update_for_square(m.from());
+        self.castling.update_for_square(m.to());
         self.hash ^= KEYS.castling[self.castling.bits()];
 
         self.en_passant = match m.flag {
-            MoveFlag::DoublePawnPush => Some((m.from + m.to) / 2),
+            MoveFlag::DoublePawnPush => Some((m.from() + m.to()) / 2),
             _ => None,
         };
         if let Some(ep) = self.en_passant {
@@ -344,13 +366,34 @@ impl Board {
         self.hash ^= KEYS.black_to_move;
     }
 
+    /// `make_null_move`, saving what `unmake_null` needs to take it back.
+    pub fn make_null(&mut self) -> Undo {
+        let undo = Undo {
+            captured: None,
+            castling: self.castling,
+            en_passant: self.en_passant,
+            halfmove_clock: self.halfmove_clock,
+            hash: self.hash,
+        };
+        self.make_null_move();
+        undo
+    }
+
+    /// Takes back the last `make_null`.
+    pub fn unmake_null(&mut self, undo: Undo) {
+        self.side = self.side.opposite();
+        self.en_passant = undo.en_passant;
+        self.halfmove_clock = undo.halfmove_clock;
+        self.hash = undo.hash;
+    }
+
     /// Plays `m` on this board and returns what `unmake` needs to take it back.
     /// The move must be pseudo-legal; it may leave the mover in check (the
     /// caller tests that, then unmakes).
     pub fn make(&mut self, m: Move) -> Undo {
         let captured = match m.flag {
             MoveFlag::EnPassant => Some(Piece::new(PieceType::Pawn, self.side.opposite())),
-            _ => self.grid[m.to],
+            _ => self.grid[m.to()],
         };
         let undo = Undo {
             captured,
@@ -374,28 +417,28 @@ impl Board {
 
         // The mover goes back; a promoted piece turns back into a pawn.
         let placed = self
-            .remove_piece(m.to)
+            .remove_piece(m.to())
             .expect("unmake: no piece on to-square");
         let actor = match m.flag {
             MoveFlag::Promotion(_) => Piece::new(PieceType::Pawn, self.side),
             _ => placed,
         };
-        self.put_piece(actor, m.from);
+        self.put_piece(actor, m.from());
 
         match m.flag {
             MoveFlag::EnPassant => {
-                // The taken pawn was beside the mover's start, not on `m.to`.
+                // The taken pawn was beside the mover's start, not on `m.to()`.
                 let victim_square = match self.side {
-                    Color::White => m.to + 8,
-                    Color::Black => m.to - 8,
+                    Color::White => m.to() + 8,
+                    Color::Black => m.to() - 8,
                 };
                 self.put_piece(undo.captured.expect("en passant victim"), victim_square);
             }
-            MoveFlag::KingsideCastle => self.move_castling_rook(m.from + 1, m.from + 3),
-            MoveFlag::QueensideCastle => self.move_castling_rook(m.from - 1, m.from - 4),
+            MoveFlag::KingsideCastle => self.move_castling_rook(m.from() + 1, m.from() + 3),
+            MoveFlag::QueensideCastle => self.move_castling_rook(m.from() - 1, m.from() - 4),
             _ => {
                 if let Some(piece) = undo.captured {
-                    self.put_piece(piece, m.to);
+                    self.put_piece(piece, m.to());
                 }
             }
         }

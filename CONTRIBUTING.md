@@ -33,16 +33,12 @@ every command is in [docs/TOOLS.md](docs/TOOLS.md).
    cargo clippy --all-targets --locked -- -D warnings
    cargo test --release --locked -- --include-ignored
    cargo run --release -- bench     # note the node count
-   (cd lab && cargo clippy --release --locked -- -D warnings)
    ```
-
-   The lab (`lab/`) compiles the same `src/` files to WebAssembly, so an
-   engine change can break it. It needs `rustup target add wasm32-unknown-unknown`.
 4. Open a pull request against `master`. The template asks what changed, why,
    how you tested it, the strength result, and the origins of new constants.
 5. CI runs on Linux, Windows and macOS. On your first pull request, a
    maintainer has to approve the run before it starts. `master` only accepts
-   pull requests whose Linux checks (`check`, `lab`) pass and that are up to
+   pull requests whose Linux check (`check`) passes and that are up to
    date with `master`.
 
 ## Testing strength

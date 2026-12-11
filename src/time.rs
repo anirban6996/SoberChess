@@ -62,7 +62,9 @@ impl Limits {
                 "btime" => limits.btime = value().map(|v| v.max(0) as u64),
                 "winc" => limits.winc = value().map(|v| v.max(0) as u64),
                 "binc" => limits.binc = value().map(|v| v.max(0) as u64),
-                "movestogo" => limits.movestogo = value().map(|v| v.max(1) as u64),
+                // Some GUIs send `movestogo 0`; it means nothing, so treat it as
+                // not sent. (Read as 1, it would plan half the clock for one move.)
+                "movestogo" => limits.movestogo = value().filter(|&v| v > 0).map(|v| v as u64),
                 "infinite" => limits.infinite = true,
                 _ => {}
             }
@@ -134,6 +136,19 @@ mod tests {
         assert_eq!(limits.winc, Some(1_000));
         assert_eq!(limits.depth, Some(7));
         assert!(!limits.infinite);
+    }
+
+    #[test]
+    fn movestogo_zero_counts_as_not_sent() {
+        let zero = Limits::parse(&["wtime", "60000", "movestogo", "0"]);
+        assert_eq!(zero.movestogo, None);
+        let budget = plan(&zero, Color::White);
+        assert_eq!(
+            budget,
+            plan(&Limits::parse(&["wtime", "60000"]), Color::White)
+        );
+        // Planned: 60 s less overhead, over 30 moves; not half the clock.
+        assert!(budget.soft.unwrap() < Duration::from_secs(3), "{budget:?}");
     }
 
     #[test]

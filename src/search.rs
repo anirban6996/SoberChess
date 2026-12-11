@@ -13,18 +13,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(not(sober_lab))]
 use std::time::Instant;
-
-#[cfg(sober_lab)]
-use crate::clock::Instant;
 
 use crate::board::Board;
 use crate::eval::evaluate;
 use crate::movegen::{
-    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see, try_move,
+    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see,
 };
-use crate::moves::{Move, MoveFlag};
+use crate::moves::{Move, MoveFlag, MAX_MOVES};
+use crate::nnue::Network;
+use crate::piece::Piece;
 use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
@@ -67,15 +65,6 @@ const CHECK_INTERVAL: u64 = 2048;
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-/// Hooks for the browser lab (`lab/`), which records the search tree. They
-/// compile to nothing in the engine itself.
-macro_rules! lab {
-    ($($hook:tt)*) => {
-        #[cfg(sober_lab)]
-        crate::trace::$($hook)*;
-    };
-}
 
 // origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
 // real evaluation, with room below MATE for MAX_PLY mate distances.
@@ -170,6 +159,9 @@ pub struct Searcher {
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
     stopped: bool,
+    /// True during the depth-1 iteration: the clock and `stop` are ignored
+    /// until it finishes, so the move played always comes from a search.
+    finishing_depth_one: bool,
     start: Instant,
     budget: TimeBudget,
     node_limit: Option<u64>,
@@ -177,6 +169,11 @@ pub struct Searcher {
     strength: Strength,
     /// Changes every game so a weakened engine makes different mistakes.
     noise_seed: u64,
+    /// The NNUE evaluation, if one is loaded; otherwise the hand-written one.
+    nnue: Option<Arc<Network>>,
+    /// NNUE accumulators, one pair per ply (`2 * hidden` values each): ply
+    /// `p`'s are updated from ply `p - 1`'s as moves are made.
+    accumulators: Vec<i16>,
 }
 
 impl Searcher {
@@ -192,11 +189,14 @@ impl Searcher {
             seldepth: 0,
             stop_signal,
             stopped: false,
+            finishing_depth_one: false,
             start: Instant::now(),
             budget: TimeBudget::UNLIMITED,
             node_limit: None,
             strength: Strength::FULL,
             noise_seed: random_seed(),
+            nnue: None,
+            accumulators: Vec::new(),
         }
     }
 
@@ -206,8 +206,41 @@ impl Searcher {
 
     /// The static evaluation, plus the strength handicap's noise (zero at full
     /// strength).
-    fn evaluate(&self, board: &Board) -> i32 {
-        evaluate(board) + self.strength.noise(board.hash, self.noise_seed)
+    fn evaluate(&self, board: &Board, ply: usize) -> i32 {
+        let score = match &self.nnue {
+            Some(net) => {
+                let width = 2 * net.hidden;
+                let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
+                // The incrementally updated accumulators must match a fresh sum.
+                debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
+                // A net's output has no built-in limit; keep it below the
+                // mate scores so the search never reads it as a forced mate.
+                score.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
+            }
+            None => evaluate(board),
+        };
+        score + self.strength.noise(board.hash, self.noise_seed)
+    }
+
+    /// Uses `net` as the evaluation, or the hand-written one with `None`.
+    /// Clears the hash table: its scores came from the old evaluation.
+    pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        self.tt.clear();
+        self.accumulators = match &net {
+            Some(n) => vec![0; (MAX_PLY + 1) * 2 * n.hidden],
+            None => Vec::new(),
+        };
+        self.nnue = net;
+    }
+
+    /// Ply `ply + 1`'s accumulators, from ply `ply`'s: `parent` is the squares
+    /// before the move just made on `child`. Does nothing without a network.
+    fn update_accumulators(&mut self, parent: &[Option<Piece>; 64], child: &Board, ply: usize) {
+        if let Some(net) = &self.nnue {
+            let width = 2 * net.hidden;
+            let (before, after) = self.accumulators.split_at_mut((ply + 1) * width);
+            net.update(parent, &before[ply * width..], child, &mut after[..width]);
+        }
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
@@ -252,6 +285,13 @@ impl Searcher {
         self.path.clear();
         self.path.extend_from_slice(game_history);
 
+        // The search plays moves on this one board and takes them back
+        // (make/unmake), so it works on its own copy.
+        let mut board = board.clone();
+        let board = &mut board;
+        if let Some(net) = &self.nnue {
+            net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
+        }
         let root_moves = legal_moves(board);
         let mut best_move = *root_moves.first()?;
         let max_depth = limits
@@ -261,11 +301,14 @@ impl Searcher {
 
         let mut previous_score: i32 = 0;
         for depth in 1..=max_depth {
+            // Depth 1 is cheap (well under a millisecond), so finish it even
+            // if `stop` or the clock says otherwise; then the move played is
+            // never just the first legal one.
+            self.finishing_depth_one = depth == 1;
             if depth == 2 {
                 self.node_limit = handicap_limit;
             }
             self.seldepth = 0;
-            lab!(iteration(depth));
             // Aspiration window: search a narrow window around the last score.
             // If the score falls outside it, widen that side and search again,
             // twice as wide each time.
@@ -282,10 +325,8 @@ impl Searcher {
                     break score;
                 }
                 if score <= alpha {
-                    lab!(note("aspiration fail low"));
                     alpha = (alpha - delta).max(-INFINITY);
                 } else if score >= beta {
-                    lab!(note("aspiration fail high"));
                     beta = (beta + delta).min(INFINITY);
                 } else {
                     break score;
@@ -333,17 +374,11 @@ impl Searcher {
         Some(best_move)
     }
 
-    /// Every main-search node enters here (a seam for the lab's tracer).
-    fn negamax(&mut self, board: &Board, depth: i32, alpha: i32, beta: i32, ply: usize) -> i32 {
-        lab!(enter(false, ply, depth, alpha, beta));
-        let score = self.negamax_node(board, depth, alpha, beta, ply);
-        lab!(exit(score));
-        score
-    }
-
-    fn negamax_node(
+    /// The main search: alpha-beta (negamax form) with a principal-variation
+    /// window, to `depth` plies, then quiescence.
+    fn negamax(
         &mut self,
-        board: &Board,
+        board: &mut Board,
         depth: i32,
         mut alpha: i32,
         mut beta: i32,
@@ -353,13 +388,14 @@ impl Searcher {
         if self.should_stop() {
             return 0;
         }
+        #[cfg(debug_assertions)]
+        board.assert_consistent();
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
 
         let is_root = ply == 0;
         if !is_root {
             if self.is_draw(board) {
-                lab!(note("draw"));
                 return 0;
             }
             // Mate-distance pruning: no line from here can beat a mate already found
@@ -367,12 +403,11 @@ impl Searcher {
             alpha = alpha.max(-MATE + ply as i32);
             beta = beta.min(MATE - ply as i32 - 1);
             if alpha >= beta {
-                lab!(note("mate-distance prune"));
                 return alpha;
             }
         }
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -392,7 +427,6 @@ impl Searcher {
                 Bound::Upper => score <= alpha,
             };
             if usable {
-                lab!(note("TT cutoff"));
                 return score;
             }
         }
@@ -405,7 +439,7 @@ impl Searcher {
         let static_eval = if in_check {
             -INFINITY
         } else {
-            self.evaluate(board)
+            self.evaluate(board, ply)
         };
 
         // Reverse futility pruning: near the leaves, if we're so far above beta
@@ -416,7 +450,6 @@ impl Searcher {
             && beta.abs() < MATE_BOUND
             && static_eval - RFP_MARGIN * depth >= beta
         {
-            lab!(note("reverse futility prune"));
             return static_eval;
         }
 
@@ -433,35 +466,35 @@ impl Searcher {
             && has_pieces(board, board.side)
             && static_eval >= beta
         {
-            let mut child = board.clone();
-            child.make_null_move();
-            lab!(note("null move"));
             self.path.push(board.hash);
+            let undo = board.make_null();
+            let squares = board.grid; // a null move moves no piece
+            self.update_accumulators(&squares, board, ply);
             self.null_moves[ply] = true;
             let score = -self.negamax(
-                &child,
+                board,
                 depth - 1 - NULL_MOVE_REDUCTION,
                 -beta,
                 -beta + 1,
                 ply + 1,
             );
             self.null_moves[ply] = false;
+            board.unmake_null(undo);
             self.path.pop();
             if self.stopped {
                 return 0;
             }
             if score >= beta {
-                lab!(note("null-move cutoff"));
                 // A mate found after passing isn't a real mate.
                 return if score >= MATE_BOUND { beta } else { score };
             }
         }
 
         let mut moves = generate_pseudo_legal_moves(board);
-        let mut scores: Vec<i32> = moves
-            .iter()
-            .map(|&m| self.order_score(board, m, tt_move, ply))
-            .collect();
+        let mut scores = [0; MAX_MOVES];
+        for (score, &m) in scores.iter_mut().zip(moves.iter()) {
+            *score = self.order_score(board, m, tt_move, ply);
+        }
 
         let original_alpha = alpha;
         let mut best_score = -INFINITY;
@@ -472,12 +505,21 @@ impl Searcher {
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             let m = moves[i];
-            let Some(child) = try_move(board, m) else {
-                continue;
-            };
-            legal_moves += 1;
             let quiet = !is_tactical(board, m);
-            let checks = gives_check(&child);
+            let parent_hash = board.hash;
+            let mover = board.side;
+            // Play the move on this board. Every way out of this iteration
+            // below takes it back with `unmake` first.
+            let parent_squares = board.grid;
+            let undo = board.make(m);
+            if crate::movegen::in_check(board, mover) {
+                board.unmake(m, undo);
+                continue;
+            }
+            self.update_accumulators(&parent_squares, board, ply);
+            legal_moves += 1;
+            // Whether the move gives check: the side now to move is in check.
+            let checks = crate::movegen::in_check(board, board.side);
 
             // Late move pruning: near the leaves, once enough quiet moves have
             // been tried, the rest (ordered last for a reason) are skipped.
@@ -489,7 +531,7 @@ impl Searcher {
                 && best_score > -MATE_BOUND
                 && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
             {
-                lab!(note("late move prune"));
+                board.unmake(m, undo);
                 continue;
             }
             if quiet {
@@ -508,14 +550,13 @@ impl Searcher {
                 && alpha.abs() < MATE_BOUND
                 && static_eval + FUTILITY_MARGIN * depth <= alpha
             {
-                lab!(note("futility prune"));
+                board.unmake(m, undo);
                 continue;
             }
 
-            self.path.push(board.hash);
+            self.path.push(parent_hash);
             let score = if legal_moves == 1 {
-                lab!(edge(m, scores[i], "full window"));
-                -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
+                -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             } else {
                 // Late move reduction: a quiet move this late in the ordering
                 // rarely beats alpha, so try it shallower first. Not for
@@ -528,9 +569,8 @@ impl Searcher {
                     && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
-                    lab!(edge(m, scores[i], "reduced"));
                     probe = -self.negamax(
-                        &child,
+                        board,
                         depth - 1 - LMR_REDUCTION,
                         -alpha - 1,
                         -alpha,
@@ -540,17 +580,16 @@ impl Searcher {
                 // Zero-window search: just prove the move is no better than
                 // alpha. Skipped if the reduced search already did.
                 if probe > alpha {
-                    lab!(edge(m, scores[i], "zero window"));
-                    probe = -self.negamax(&child, depth - 1, -alpha - 1, -alpha, ply + 1);
+                    probe = -self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1);
                 }
                 if probe > alpha && probe < beta {
-                    lab!(edge(m, scores[i], "re-search"));
-                    -self.negamax(&child, depth - 1, -beta, -alpha, ply + 1)
+                    -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
                 } else {
                     probe
                 }
             };
             self.path.pop();
+            board.unmake(m, undo);
 
             if self.stopped {
                 return 0;
@@ -564,7 +603,7 @@ impl Searcher {
                 self.update_pv(ply, m);
             }
             if score >= beta {
-                if !is_tactical(board, m) {
+                if quiet {
                     self.record_quiet_cutoff(m, depth, ply);
                 }
                 break;
@@ -572,7 +611,6 @@ impl Searcher {
         }
 
         if legal_moves == 0 {
-            lab!(note(if in_check { "checkmate" } else { "stalemate" }));
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
@@ -595,22 +633,17 @@ impl Searcher {
 
     /// Searches captures and promotions only (all moves when in check) until the
     /// position is quiet, so the static evaluation isn't fooled by a hanging piece.
-    fn quiescence(&mut self, board: &Board, alpha: i32, beta: i32, ply: usize) -> i32 {
-        lab!(enter(true, ply, 0, alpha, beta));
-        let score = self.quiescence_node(board, alpha, beta, ply);
-        lab!(exit(score));
-        score
-    }
-
-    fn quiescence_node(&mut self, board: &Board, mut alpha: i32, beta: i32, ply: usize) -> i32 {
+    fn quiescence(&mut self, board: &mut Board, mut alpha: i32, beta: i32, ply: usize) -> i32 {
         self.pv[ply].clear();
         if self.should_stop() {
             return 0;
         }
+        #[cfg(debug_assertions)]
+        board.assert_consistent();
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY - 1 {
-            return self.evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = in_check(board, board.side);
@@ -618,9 +651,8 @@ impl Searcher {
             -MATE + ply as i32
         } else {
             // "Stand pat": the side to move can usually decline to capture.
-            let stand_pat = self.evaluate(board);
+            let stand_pat = self.evaluate(board, ply);
             if stand_pat >= beta {
-                lab!(note("stand pat"));
                 return stand_pat;
             }
             alpha = alpha.max(stand_pat);
@@ -629,26 +661,38 @@ impl Searcher {
 
         let mut moves = generate_pseudo_legal_moves(board);
         if !in_check {
-            moves.retain(|&m| is_tactical(board, m));
+            moves.retain(|m| is_tactical(board, m));
         }
-        let mut scores: Vec<i32> = moves
-            .iter()
-            .map(|&m| self.order_score(board, m, None, ply))
-            .collect();
+        let mut scores = [0; MAX_MOVES];
+        for (score, &m) in scores.iter_mut().zip(moves.iter()) {
+            *score = self.order_score(board, m, None, ply);
+        }
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             // Captures that lose material in the exchange can't help here (we
             // could just stand pat), so skip them. Not when in check, where
             // every move is searched.
-            if !in_check && see(board, moves[i], &SEE_VALUE) < 0 {
+            // order_score already ran SEE on plain captures: a losing one got
+            // ORDER_LOSING_CAPTURE, the only negative score a capture gets.
+            // Promotions were scored without SEE, so they get it here.
+            let losing = match moves[i].flag {
+                MoveFlag::Promotion(_) => see(board, moves[i], &SEE_VALUE) < 0,
+                _ => scores[i] < 0,
+            };
+            if !in_check && losing {
                 continue;
             }
-            let Some(child) = try_move(board, moves[i]) else {
+            let mover = board.side;
+            let parent_squares = board.grid;
+            let undo = board.make(moves[i]);
+            if crate::movegen::in_check(board, mover) {
+                board.unmake(moves[i], undo);
                 continue;
-            };
-            lab!(edge(moves[i], scores[i], "capture"));
-            let score = -self.quiescence(&child, -beta, -alpha, ply + 1);
+            }
+            self.update_accumulators(&parent_squares, board, ply);
+            let score = -self.quiescence(board, -beta, -alpha, ply + 1);
+            board.unmake(moves[i], undo);
             if self.stopped {
                 return 0;
             }
@@ -671,7 +715,7 @@ impl Searcher {
         }
         if self.node_limit.is_some_and(|limit| self.nodes >= limit) {
             self.stopped = true;
-        } else if self.nodes.is_multiple_of(CHECK_INTERVAL) {
+        } else if self.nodes.is_multiple_of(CHECK_INTERVAL) && !self.finishing_depth_one {
             let out_of_time = self
                 .budget
                 .hard
@@ -720,7 +764,7 @@ impl Searcher {
             };
         }
         if let Some(victim) = captured_piece(board, m) {
-            let attacker = board.grid[m.from].map_or(PieceType::Pawn, |p| p.kind);
+            let attacker = board.grid[m.from()].map_or(PieceType::Pawn, |p| p.kind);
             let mvv_lva =
                 10 * ORDER_PIECE_VALUE[victim.index()] - ORDER_PIECE_VALUE[attacker.index()];
             // A capture that loses material in the exchange goes last.
@@ -734,7 +778,7 @@ impl Searcher {
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];
         }
-        self.history[m.from][m.to]
+        self.history[m.from()][m.to()]
     }
 
     fn record_quiet_cutoff(&mut self, m: Move, depth: i32, ply: usize) {
@@ -743,7 +787,7 @@ impl Searcher {
             killers[1] = killers[0];
             killers[0] = Some(m);
         }
-        let entry = &mut self.history[m.from][m.to];
+        let entry = &mut self.history[m.from()][m.to()];
         *entry += depth * depth;
         if *entry > HISTORY_LIMIT {
             self.age_history();
@@ -772,11 +816,6 @@ fn pick_next(moves: &mut [Move], scores: &mut [i32], index: usize) {
         .unwrap_or(index);
     moves.swap(index, best);
     scores.swap(index, best);
-}
-
-/// Whether the move that led to `child` gives check.
-fn gives_check(child: &Board) -> bool {
-    in_check(child, child.side)
 }
 
 /// Whether `side` has a knight, bishop, rook or queen: with only pawns (and
@@ -881,7 +920,8 @@ mod tests {
         // moves are generated in, so the test checks for mate, not a move.
         let fen = "7k/8/4Q1K1/8/8/8/8/8 w - - 0 1";
         let (best, score) = search(fen, 4);
-        let after = try_move(&Board::from_fen(fen).unwrap(), best.unwrap()).unwrap();
+        let after =
+            crate::movegen::try_move(&Board::from_fen(fen).unwrap(), best.unwrap()).unwrap();
         assert!(legal_moves(&after).is_empty() && in_check(&after, Color::Black));
         assert_eq!(score, MATE - 1);
     }
@@ -913,6 +953,41 @@ mod tests {
         assert!(searcher.is_draw(&board));
         searcher.path.remove(0);
         assert!(!searcher.is_draw(&board));
+    }
+
+    /// In debug builds every node checks the board (`assert_consistent`), so
+    /// this walks a few thousand nodes of tricky positions through make/unmake
+    /// with that check on. (`cargo test` without `--release` runs it fully.)
+    #[test]
+    fn search_keeps_the_board_consistent() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "4k3/1P6/8/3pP3/8/8/5p2/4K1N1 w - d6 0 40",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ] {
+            let board = Board::from_fen(fen).unwrap();
+            let before = board.clone();
+            let mut searcher = Searcher::new(4, Arc::new(AtomicBool::new(false)));
+            let limits = Limits {
+                nodes: Some(20_000),
+                ..Limits::default()
+            };
+            assert!(searcher.search(&board, &[], &limits, |_| {}).is_some());
+            assert_eq!(board, before);
+        }
+    }
+
+    #[test]
+    fn finishes_depth_one_even_if_stopped_at_once() {
+        // `stop` already set when the search starts: before this fix the
+        // engine played its first legal move here instead of the mate.
+        let board = Board::from_fen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1").unwrap();
+        let mut searcher = Searcher::new(16, Arc::new(AtomicBool::new(true)));
+        let mut depths = Vec::new();
+        let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
+        assert_eq!(best.unwrap().to_string(), "a1a8");
+        assert_eq!(depths, [1]);
     }
 
     #[test]
