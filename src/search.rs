@@ -209,7 +209,9 @@ impl Searcher {
                 let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
                 // The incrementally updated accumulators must match a fresh sum.
                 debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
-                score
+                // A net's output has no built-in limit; keep it below the
+                // mate scores so the search never reads it as a forced mate.
+                score.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
             }
             None => evaluate(board),
         };
@@ -217,7 +219,9 @@ impl Searcher {
     }
 
     /// Uses `net` as the evaluation, or the hand-written one with `None`.
+    /// Clears the hash table: its scores came from the old evaluation.
     pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        self.tt.clear();
         self.accumulators = match &net {
             Some(n) => vec![0; (MAX_PLY + 1) * 2 * n.hidden],
             None => Vec::new(),
