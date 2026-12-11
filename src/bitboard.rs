@@ -196,7 +196,8 @@ fn bishop_attacks_slow(square: usize, occupied: Bitboard) -> Bitboard {
 //     TABLE[offset + ((occupied & mask) * magic) >> (64 - bits)]
 //
 // The magics aren't copied from anywhere: `find_magic` tries random sparse
-// numbers until one works for that square, at start-up (a few milliseconds).
+// numbers until one works for that square, at start-up (about 0.25 s in all,
+// measured on the laptop; before any UCI command, so not on the game clock).
 
 /// Seed for the magic search. Any value works; it only decides which of the
 /// many working magics are found.
