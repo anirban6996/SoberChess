@@ -22,7 +22,7 @@ use crate::clock::Instant;
 use crate::board::Board;
 use crate::eval::evaluate;
 use crate::movegen::{
-    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, try_move,
+    captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see, try_move,
 };
 use crate::moves::{Move, MoveFlag};
 use crate::piece::{Color, PieceType};
@@ -47,6 +47,13 @@ const ORDER_UNDER_PROMOTION: i32 = -100_000;
 /// first, least valuable attacker as tie-break). Indexed by `PieceType::index()`.
 /// origin: copied — same values as MATERIAL_MG in eval.rs (see there).
 const ORDER_PIECE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 0];
+/// Piece values for static exchange evaluation: the ordering values, with
+/// the king worth more than everything else together so it's never traded.
+/// origin: derived — from ORDER_PIECE_VALUE.
+const SEE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 100_000];
+/// Captures that lose material by SEE are tried after every quiet move.
+/// origin: derived — below any history score (which can't go negative).
+const ORDER_LOSING_CAPTURE: i32 = -100_000;
 
 /// History scores are halved once any of them grows past this, keeping them
 /// below the killer-move priority.
@@ -89,6 +96,20 @@ const RFP_MARGIN: i32 = 100;
 /// Only this close to the leaves: deeper, the margin stops being a safe bet.
 /// origin: guess. To be tuned by SPRT.
 const RFP_MAX_DEPTH: i32 = 6;
+
+/// Futility pruning: at depth `d`, a quiet move is skipped when the static
+/// evaluation plus `d × FUTILITY_MARGIN` is still no better than alpha.
+/// origin: guess — a bit more than a pawn per remaining ply. To be tuned by SPRT.
+const FUTILITY_MARGIN: i32 = 150;
+/// origin: guess. To be tuned by SPRT.
+const FUTILITY_MAX_DEPTH: i32 = 3;
+
+/// Late move pruning: at depth `d`, after `d × LMP_QUIETS_PER_DEPTH` quiet
+/// moves have been tried, the remaining quiet moves are skipped.
+/// origin: guess — linear in depth. To be tuned by SPRT.
+const LMP_QUIETS_PER_DEPTH: usize = 6;
+/// origin: guess. To be tuned by SPRT.
+const LMP_MAX_DEPTH: i32 = 3;
 
 /// Aspiration windows: from this depth on, each iteration starts with a
 /// window this wide on either side of the previous iteration's score.
@@ -446,6 +467,7 @@ impl Searcher {
         let mut best_score = -INFINITY;
         let mut best_move = None;
         let mut legal_moves = 0;
+        let mut quiets_tried = 0;
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
@@ -454,6 +476,41 @@ impl Searcher {
                 continue;
             };
             legal_moves += 1;
+            let quiet = !is_tactical(board, m);
+            let checks = gives_check(&child);
+
+            // Late move pruning: near the leaves, once enough quiet moves have
+            // been tried, the rest (ordered last for a reason) are skipped.
+            if zero_window
+                && !in_check
+                && quiet
+                && !checks
+                && depth <= LMP_MAX_DEPTH
+                && best_score > -MATE_BOUND
+                && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
+            {
+                lab!(note("late move prune"));
+                continue;
+            }
+            if quiet {
+                quiets_tried += 1;
+            }
+
+            // Futility pruning: near the leaves, a quiet move can't lift a
+            // position that's this far below alpha, so don't search it. The
+            // first move is always searched, so the node keeps a real score.
+            if zero_window
+                && legal_moves > 1
+                && !in_check
+                && quiet
+                && !checks
+                && depth <= FUTILITY_MAX_DEPTH
+                && alpha.abs() < MATE_BOUND
+                && static_eval + FUTILITY_MARGIN * depth <= alpha
+            {
+                lab!(note("futility prune"));
+                continue;
+            }
 
             self.path.push(board.hash);
             let score = if legal_moves == 1 {
@@ -466,9 +523,9 @@ impl Searcher {
                 let reduce = depth >= LMR_MIN_DEPTH
                     && legal_moves > LMR_FULL_DEPTH_MOVES
                     && !in_check
-                    && !is_tactical(board, m)
+                    && quiet
                     && !self.killers[ply].contains(&Some(m))
-                    && !gives_check(&child);
+                    && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
                     lab!(edge(m, scores[i], "reduced"));
@@ -581,6 +638,12 @@ impl Searcher {
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
+            // Captures that lose material in the exchange can't help here (we
+            // could just stand pat), so skip them. Not when in check, where
+            // every move is searched.
+            if !in_check && see(board, moves[i], &SEE_VALUE) < 0 {
+                continue;
+            }
             let Some(child) = try_move(board, moves[i]) else {
                 continue;
             };
@@ -658,8 +721,15 @@ impl Searcher {
         }
         if let Some(victim) = captured_piece(board, m) {
             let attacker = board.grid[m.from].map_or(PieceType::Pawn, |p| p.kind);
-            return ORDER_CAPTURE + 10 * ORDER_PIECE_VALUE[victim.index()]
-                - ORDER_PIECE_VALUE[attacker.index()];
+            let mvv_lva =
+                10 * ORDER_PIECE_VALUE[victim.index()] - ORDER_PIECE_VALUE[attacker.index()];
+            // A capture that loses material in the exchange goes last.
+            let base = if see(board, m, &SEE_VALUE) < 0 {
+                ORDER_LOSING_CAPTURE
+            } else {
+                ORDER_CAPTURE
+            };
+            return base + mvv_lva;
         }
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];

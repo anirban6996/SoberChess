@@ -20,8 +20,14 @@ const PROMOTION_PIECES: [PieceType; 4] = [
 /// same holds for every piece type, so each line is one table lookup (or one
 /// ray walk for sliders) and one AND.
 pub fn attackers(board: &Board, square: usize, by: Color) -> Bitboard {
-    let occupied = board.occupied();
-    let of = |kind| board.pieces_of(kind, by);
+    attackers_through(board, square, by, board.occupied())
+}
+
+/// Like `attackers`, but as if only the squares in `occupied` held pieces:
+/// for static exchange evaluation, where pieces that already captured are
+/// gone and the sliders behind them start to count ("x-rays").
+fn attackers_through(board: &Board, square: usize, by: Color, occupied: Bitboard) -> Bitboard {
+    let of = |kind| board.pieces_of(kind, by) & occupied;
     let rook_like = of(PieceType::Rook) | of(PieceType::Queen);
     let bishop_like = of(PieceType::Bishop) | of(PieceType::Queen);
     // A pawn of `by` attacks `square` if a pawn of the *other* color standing
@@ -242,6 +248,85 @@ pub fn is_tactical(board: &Board, m: Move) -> bool {
     captured_piece(board, m).is_some() || matches!(m.flag, MoveFlag::Promotion(_))
 }
 
+/// Static exchange evaluation: the material `m` wins (positive) or loses
+/// (negative), in the units of `values`, if both sides keep recapturing on
+/// `m.to` with their least valuable attacker, and each side stops as soon as
+/// recapturing would lose more. Ignores pins and checks, so it's an estimate.
+///
+/// The swap algorithm: walk the capture sequence forward, writing down what
+/// each side would have if it stopped there (`gain`), then walk it backward,
+/// letting each side choose between stopping and continuing.
+/// origin: algorithm — the swap-list method.
+pub fn see(board: &Board, m: Move, values: &[i32; 6]) -> i32 {
+    let value = |kind: PieceType| values[kind.index()];
+    let Some(mover) = board.grid[m.from] else {
+        return 0;
+    };
+    let mut occupied = board.occupied() & !bit(m.from);
+    let mut gain = [0i32; 32];
+    gain[0] = captured_piece(board, m).map_or(0, value);
+    // The piece that ends up on `m.to`, and could be captured next.
+    let mut on_square = mover.kind;
+    if let MoveFlag::Promotion(kind) = m.flag {
+        gain[0] += value(kind) - value(PieceType::Pawn);
+        on_square = kind;
+    }
+    if m.flag == MoveFlag::EnPassant {
+        let victim = match mover.color {
+            Color::White => m.to + 8,
+            Color::Black => m.to - 8,
+        };
+        occupied &= !bit(victim);
+    }
+
+    let mut side = mover.color.opposite();
+    let mut depth = 0;
+    loop {
+        let candidates = attackers_through(board, m.to, side, occupied);
+        // The least valuable attacker recaptures first.
+        let Some((kind, square)) = [
+            PieceType::Pawn,
+            PieceType::Knight,
+            PieceType::Bishop,
+            PieceType::Rook,
+            PieceType::Queen,
+            PieceType::King,
+        ]
+        .into_iter()
+        .find_map(|kind| {
+            let set = candidates & board.pieces_of(kind, side);
+            squares(set).next().map(|sq| (kind, sq))
+        }) else {
+            break;
+        };
+        // A king can't recapture into a square the other side still attacks.
+        if kind == PieceType::King
+            && attackers_through(board, m.to, side.opposite(), occupied & !bit(square)) != 0
+        {
+            break;
+        }
+        depth += 1;
+        if depth >= gain.len() {
+            break;
+        }
+        // If this side captures, it wins the piece on the square, minus
+        // whatever the other side had gained so far.
+        gain[depth] = value(on_square) - gain[depth - 1];
+        // Neither side would go on if both stopping and continuing lose.
+        if (-gain[depth - 1]).max(gain[depth]) < 0 {
+            break;
+        }
+        occupied &= !bit(square);
+        on_square = kind;
+        side = side.opposite();
+    }
+    while depth > 0 {
+        gain[depth - 1] = -(-gain[depth - 1]).max(gain[depth]);
+        depth -= 1;
+    }
+    gain[0]
+}
+
 /// `perft` with make/unmake on one board instead of a copy per move. Same
 /// counts; compare their speed with `go perft` and `go perft-copy`.
 pub fn perft_unmake(board: &mut Board, depth: u32) -> u64 {
@@ -284,6 +369,35 @@ pub fn perft(board: &Board, depth: u32) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn static_exchange_evaluation() {
+        use super::*;
+        const V: [i32; 6] = [100, 300, 300, 500, 900, 10_000];
+        let see_of = |fen: &str, text: &str| {
+            let board = Board::from_fen(fen).unwrap();
+            let m = legal_moves(&board)
+                .into_iter()
+                .find(|m| m.to_string() == text)
+                .unwrap_or_else(|| panic!("{text} not legal in {fen}"));
+            see(&board, m, &V)
+        };
+        // An undefended knight: +300.
+        assert_eq!(see_of("4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 1", "e4d5"), 300);
+        // A knight defended by a pawn, taken by a pawn: +300 - 100 = +200.
+        assert_eq!(see_of("4k3/8/2p5/3n4/4P3/8/8/4K3 w - - 0 1", "e4d5"), 200);
+        // Queen takes a pawn defended by a pawn: +100 - 900 = -800.
+        assert_eq!(see_of("4k3/2p5/3p4/8/8/8/3Q4/4K3 w - - 0 1", "d2d6"), -800);
+        // Rook takes a rook defended by a rook, with a second rook behind
+        // ours (an x-ray), kings out of reach: +500, -500, +500.
+        assert_eq!(see_of("3r3k/3r4/8/8/8/8/3R4/3RK3 w - - 0 1", "d2d7"), 500);
+        // The same without our second rook: we lose the exchange back, 0.
+        assert_eq!(see_of("3rk3/3r4/8/8/8/8/3R4/4K3 w - - 0 1", "d2d7"), 0);
+        // A quiet move to a square the opponent's pawn attacks: -300.
+        assert_eq!(see_of("4k3/8/4p3/8/8/2N5/8/4K3 w - - 0 1", "c3d5"), -300);
+        // En passant, undefended: +100.
+        assert_eq!(see_of("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6"), 100);
+    }
+
     use super::*;
     use crate::board::START_FEN;
 
