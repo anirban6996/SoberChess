@@ -58,3 +58,7 @@ __pycache__/
 
 # --- Training data and nets (published as releases instead) ---
 /data/
+
+# --- Build output anywhere (e.g. a nested crate) ---
+**/target/
+*.wasm
