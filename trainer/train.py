@@ -1,0 +1,269 @@
+"""Train a SoberChess NNUE on a GPU, from random weights.
+
+    python3 train.py data.bin [--out sober.nnue] [--hidden 128] [--epochs 30]
+                    [--batch 16384] [--lr 0.001] [--result-weight 0.5] [--seed 1]
+
+The GPU twin of `sober-chess nnue-train` (src/nnue_train.rs): the same network,
+starting weights, scale fit, target, loss, optimiser and conversion to integers,
+so it writes the same file format (src/nnue.rs, "SBNN" version 1) and the
+engine loads it with `setoption name EvalFile value sober.nnue`. Data comes from
+prep_data.py (our own self-play only).
+
+Differences from the CPU trainer, both to use the GPU's speed:
+- more epochs by default (30 instead of 10), keeping the epoch with the lowest
+  validation error rather than the last;
+- PyTorch's Adam (same formula and defaults as nnue_train.rs).
+
+The network, for a position with side to move `us`:
+    768 inputs per point of view -> H hidden, clipped ReLU to [0, 1], twice
+    (ours, theirs) -> 1 output in units of `scale` centipawns.
+"""
+import argparse, math, struct, time
+
+import numpy as np
+import torch
+
+INPUTS = 768
+PAD = 768
+MAGIC = b'SBNN'
+VERSION = 1
+RECORD = np.dtype([('pieces', '<u2', 32), ('score', '<i2'), ('result', 'u1'), ('stm', 'u1')])
+
+# All as in src/nnue_train.rs (see the origin notes there).
+VALIDATION_SHARE = 10
+INIT_FIRST_LAYER = 0.15
+INIT_HIDDEN_BIAS = 0.5
+
+
+def load(path):
+    data = np.fromfile(path, dtype=RECORD)
+    pieces = data['pieces'].astype(np.int64)
+    colour, rest = pieces // 384, pieces % 384
+    kind, square = rest // 64, rest % 64
+    # The engine numbers squares a8 = 0 .. h1 = 63 (board.rs); the data a1 = 0.
+    engine_square = square ^ 56
+    # Inputs as nnue.rs's `input`: theirs*384 + kind*64 + square, with the
+    # ranks mirrored for Black's view.
+    white = np.where(pieces == PAD, PAD, colour * 384 + kind * 64 + engine_square)
+    black = np.where(pieces == PAD, PAD, (1 - colour) * 384 + kind * 64 + (engine_square ^ 56))
+    stm = data['stm'].astype(bool)  # True = Black to move
+    ours = np.where(stm[:, None], black, white)
+    theirs = np.where(stm[:, None], white, black)
+    score = data['score'].astype(np.float64)
+    result = data['result'].astype(np.float64) / 2
+    return ours, theirs, score, result, stm, pieces
+
+
+def fit_scale(score, result):
+    """Golden-section search on log(scale), as tune.rs's fit_scale."""
+    s = torch.tensor(score, dtype=torch.float64)
+    r = torch.tensor(result, dtype=torch.float64)
+    err = lambda scale: ((r - torch.sigmoid(s / scale)) ** 2).sum().item()
+    ratio = (math.sqrt(5) - 1) / 2
+    lo, hi = 0.0, math.log(10_000)
+    while hi - lo > 1e-4:
+        a = hi - ratio * (hi - lo)
+        b = lo + ratio * (hi - lo)
+        if err(math.exp(a)) < err(math.exp(b)):
+            hi = b
+        else:
+            lo = a
+    return math.exp((lo + hi) / 2)
+
+
+def split_mix(state):
+    """The engine's split_mix (zobrist.rs): returns (new state, value)."""
+    mask = (1 << 64) - 1
+    state = (state + 0x9E3779B97F4A7C15) & mask
+    z = state
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & mask
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+    return state, z ^ (z >> 31)
+
+
+class Net(torch.nn.Module):
+    def __init__(self, hidden, seed):
+        super().__init__()
+        self.hidden = hidden
+        # One row per input, plus a zero row for empty piece slots.
+        self.w1 = torch.nn.Embedding(INPUTS + 1, hidden, padding_idx=PAD)
+        self.b1 = torch.nn.Parameter(torch.full((hidden,), INIT_HIDDEN_BIAS))
+        self.w2 = torch.nn.Parameter(torch.empty(2 * hidden))
+        self.b2 = torch.nn.Parameter(torch.zeros(()))
+        # Starting weights: the same random sequence as Model::random.
+        state, values = seed, []
+        for _ in range(INPUTS * hidden + 2 * hidden):
+            state, v = split_mix(state)
+            values.append((v >> 11) / float(1 << 53) * 2 - 1)
+        values = np.array(values, dtype=np.float32)
+        with torch.no_grad():
+            self.w1.weight[:INPUTS] = torch.from_numpy(values[:INPUTS * hidden] * INIT_FIRST_LAYER).view(INPUTS, hidden)
+            self.w1.weight[PAD] = 0
+            init_output = 1 / math.sqrt(2 * hidden)
+            self.w2.copy_(torch.from_numpy(values[INPUTS * hidden:] * init_output))
+
+    def forward(self, ours, theirs):
+        h = self.hidden
+        a = (self.w1(ours).sum(1) + self.b1).clamp(0, 1)
+        b = (self.w1(theirs).sum(1) + self.b1).clamp(0, 1)
+        return a @ self.w2[:h] + b @ self.w2[h:] + self.b2
+
+
+def round_away(x):
+    """Rust's f32::round: halves away from zero (numpy rounds them to even)."""
+    return np.sign(x) * np.floor(np.abs(x) + 0.5)
+
+
+def quantise(net, scale):
+    """As nnue_train.rs's quantise: qa from the largest possible hidden sum,
+    qb from the largest output weight, both as large as i16 allows."""
+    w1 = net.w1.weight.detach().cpu().double().numpy()[:INPUTS]
+    b1 = net.b1.detach().cpu().double().numpy()
+    w2 = net.w2.detach().cpu().double().numpy()
+    b2 = float(net.b2.detach().cpu())
+    top32 = -np.sort(-np.abs(w1), axis=0)[:32].sum(0)
+    largest_sum = max(1.0, float((np.abs(b1) + top32).max()))
+    qa = int(min(max(math.floor(32767 / largest_sum), 1), 32767))
+    w2_cp = w2 * scale
+    largest_w2 = max(1e-6, float(np.abs(w2_cp).max()))
+    qb = max(int(math.floor(32767 / largest_w2)), 1)
+    return {
+        'hidden': net.hidden, 'qa': qa, 'qb': qb,
+        'w1': round_away(w1 * qa).astype(np.int16),
+        'b1': round_away(b1 * qa).astype(np.int16),
+        'w2': round_away(w2_cp * qb).astype(np.int16),
+        'b2': int(round_away(np.array(b2 * scale * qa * qb))),
+    }
+
+
+def to_bytes(q):
+    out = MAGIC + struct.pack('<IIii', VERSION, q['hidden'], q['qa'], q['qb'])
+    out += q['w1'].astype('<i2').tobytes() + q['b1'].astype('<i2').tobytes() + q['w2'].astype('<i2').tobytes()
+    return out + struct.pack('<q', q['b2'])
+
+
+def integer_eval(q, ours, theirs):
+    """The engine's Network::evaluate, in numpy, for checking: centipawns for
+    the side to move."""
+    w1 = np.vstack([q['w1'].astype(np.int64), np.zeros((1, q['hidden']), np.int64)])
+    h, qa = q['hidden'], q['qa']
+    a = np.clip(w1[ours].sum(1) + q['b1'], 0, qa)
+    b = np.clip(w1[theirs].sum(1) + q['b1'], 0, qa)
+    total = q['b2'] + a @ q['w2'][:h].astype(np.int64) + b @ q['w2'][h:].astype(np.int64)
+    d = qa * q['qb']
+    return np.sign(total) * (np.abs(total) // d)  # Rust's / truncates toward zero
+
+
+def to_fen(codes, black_to_move):
+    """A FEN for one record (no castling or en passant: the evaluation ignores them)."""
+    grid = [''] * 64
+    for c in codes:
+        if c != PAD:
+            colour, kind, square = c // 384, (c % 384) // 64, c % 64
+            grid[square] = 'PNBRQK'[kind] if colour == 0 else 'pnbrqk'[kind]
+    ranks = []
+    for rank in range(7, -1, -1):
+        row, empty = '', 0
+        for file in range(8):
+            piece = grid[rank * 8 + file]
+            if piece:
+                row += (str(empty) if empty else '') + piece
+                empty = 0
+            else:
+                empty += 1
+        ranks.append(row + (str(empty) if empty else ''))
+    return '/'.join(ranks) + (' b' if black_to_move else ' w') + ' - - 0 1'
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('data')
+    p.add_argument('--out', default='sober.nnue')
+    p.add_argument('--hidden', type=int, default=128)
+    p.add_argument('--epochs', type=int, default=30)
+    p.add_argument('--batch', type=int, default=16384)
+    p.add_argument('--lr', type=float, default=0.001)
+    p.add_argument('--result-weight', type=float, default=0.5)
+    p.add_argument('--seed', type=int, default=1)
+    args = p.parse_args()
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print(f'device: {device}')
+
+    ours, theirs, score, result, stm, pieces = load(args.data)
+    n = len(score)
+    cut = n - n // VALIDATION_SHARE
+    print(f'{cut} training positions, {n - cut} for validation')
+    scale = fit_scale(score[:cut], result[:cut])
+    print(f'scale {scale:.1f} (fitted to our search scores)')
+
+    # Targets from the side to move's view.
+    s_stm = np.where(stm, -score, score)
+    r_stm = np.where(stm, 1 - result, result)
+    target = args.result_weight * r_stm + (1 - args.result_weight) / (1 + np.exp(-s_stm / scale))
+
+    g = lambda x, dt: torch.tensor(x, dtype=dt, device=device)
+    t_ours, t_theirs = g(ours[:cut], torch.int64), g(theirs[:cut], torch.int64)
+    t_target = g(target[:cut], torch.float32)
+    v_ours, v_theirs = g(ours[cut:], torch.int64), g(theirs[cut:], torch.int64)
+    v_target = g(target[cut:], torch.float32)
+
+    torch.manual_seed(args.seed)
+    net = Net(args.hidden, args.seed).to(device)
+    opt = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(0.9, 0.999), eps=1e-8)
+
+    def error(o, t, y):
+        with torch.no_grad():
+            total = 0.0
+            for i in range(0, len(y), 65536):
+                total += ((torch.sigmoid(net(o[i:i + 65536], t[i:i + 65536])) - y[i:i + 65536]) ** 2).sum().item()
+            return total / len(y)
+
+    best, best_state, log = float('inf'), None, []
+    for epoch in range(1, args.epochs + 1):
+        started = time.time()
+        order = torch.randperm(cut, device=device)
+        train_total = 0.0
+        for i in range(0, cut, args.batch):
+            idx = order[i:i + args.batch]
+            loss = ((torch.sigmoid(net(t_ours[idx], t_theirs[idx])) - t_target[idx]) ** 2).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            train_total += loss.item() * len(idx)
+        val = error(v_ours, v_theirs, v_target)
+        mark = ''
+        if val < best:
+            best, mark = val, '  (best)'
+            best_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
+        line = f'epoch {epoch:3}: training error {train_total / cut:.6f}, validation error {val:.6f}{mark} ({time.time() - started:.0f}s)'
+        print(line, flush=True)
+        log.append(line)
+
+    net.load_state_dict(best_state)
+    q = quantise(net, scale)
+    with torch.no_grad():
+        k = min(10_000, n - cut)
+        float_cp = net(v_ours[:k], v_theirs[:k]).double().cpu().numpy() * scale
+    int_cp = integer_eval(q, ours[cut:cut + k], theirs[cut:cut + k])
+    rounding = float(np.abs(float_cp - int_cp).mean())
+    print(f'quantised: qa {q["qa"]}, qb {q["qb"]}; mean difference from the float network {rounding:.2f} cp')
+
+    with open(args.out, 'wb') as f:
+        f.write(to_bytes(q))
+    # Sample positions with the integer evaluation, so the engine can be checked
+    # against this file: one line per position, "FEN | centipawns for the side to move".
+    with open(args.out + '.check', 'w') as f:
+        for j in range(200):
+            f.write(f'{to_fen(pieces[cut + j], stm[cut + j])} | {int(int_cp[j])}\n')
+    with open(args.out + '.txt', 'w') as f:
+        f.write('SoberChess NNUE, trained from random weights by trainer/train.py (GPU).\n'
+                f'data: {args.data} ({n} positions)\nhidden: {args.hidden}\nepochs: {args.epochs} '
+                f'(kept the best by validation error: {best:.6f})\nbatch: {args.batch}\n'
+                f'learning rate: {args.lr}\nresult weight: {args.result_weight}\nseed: {args.seed}\n'
+                f'scale: {scale:.1f}\nqa: {q["qa"]}, qb: {q["qb"]}\n'
+                f'mean quantisation difference: {rounding:.2f} cp\ndevice: {device}\n\n' + '\n'.join(log) + '\n')
+    print(f'wrote {args.out}, {args.out}.txt and {args.out}.check')
+
+
+if __name__ == '__main__':
+    main()
