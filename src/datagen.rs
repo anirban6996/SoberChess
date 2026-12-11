@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use crate::board::Board;
 use crate::movegen::{in_check, is_tactical, legal_moves};
+use crate::nnue::Network;
 use crate::piece::Color;
 use crate::search::{Searcher, MATE_BOUND};
 use crate::time::Limits;
@@ -54,6 +55,10 @@ pub struct Settings {
     pub nodes: u64,
     pub threads: usize,
     pub seed: u64,
+    /// An NNUE file to evaluate with (`None`: the hand-written evaluation).
+    pub evalfile: Option<String>,
+    /// The command line, for the notes file.
+    pub command: String,
 }
 
 /// A position from one game, before the game's result is known.
@@ -63,6 +68,13 @@ struct Sample {
 }
 
 pub fn run(settings: &Settings) -> io::Result<()> {
+    let network = match &settings.evalfile {
+        Some(path) => Some(Arc::new(Network::load(path).map_err(io::Error::other)?)),
+        None => None,
+    };
+    let notes_path = format!("{}.notes", settings.out);
+    let mut notes = File::create(&notes_path)?;
+    write!(notes, "{}", notes_header(settings, network.as_deref()))?;
     let mut out = BufWriter::new(File::create(&settings.out)?);
     let started = Instant::now();
     let next_game = Arc::new(AtomicU64::new(0));
@@ -74,8 +86,10 @@ pub fn run(settings: &Settings) -> io::Result<()> {
             let sender = sender.clone();
             let (games, nodes) = (settings.games, settings.nodes);
             let mut rng = Rng::for_thread(settings.seed, thread_index as u64);
+            let network = network.clone();
             thread::spawn(move || {
                 let mut searcher = Searcher::new(HASH_MB, Arc::new(AtomicBool::new(false)));
+                searcher.set_network(network);
                 // Each game number is handed out once, whichever thread asks first.
                 while next_game.fetch_add(1, Ordering::Relaxed) < games {
                     let lines = play_game(&mut searcher, &mut rng, nodes);
@@ -109,7 +123,70 @@ pub fn run(settings: &Settings) -> io::Result<()> {
     for worker in workers {
         worker.join().expect("datagen thread panicked");
     }
-    out.flush()
+    out.flush()?;
+    writeln!(
+        notes,
+        "finished: {} UTC, {games} games, {positions} positions, {:.0} s",
+        utc_now(),
+        started.elapsed().as_secs_f64()
+    )
+}
+
+/// The start of the notes file written next to the data: what made it, so a
+/// data set's origin never has to be pieced together from logs afterwards.
+fn notes_header(settings: &Settings, network: Option<&Network>) -> String {
+    let evaluation = match (network, &settings.evalfile) {
+        (Some(net), Some(path)) => format!("NNUE {path} ({} hidden)", net.hidden),
+        _ => "hand-written".to_string(),
+    };
+    format!(
+        "SoberChess datagen notes\n\
+         command: {}\n\
+         engine: {} {}, commit {}\n\
+         started: {} UTC\n\
+         games: {}, nodes a move: {}, threads: {}, seed: {}\n\
+         random opening plies: {RANDOM_PLIES}, max plies: {MAX_PLIES}, hash: {HASH_MB} MB a thread\n\
+         evaluation: {evaluation}\n",
+        settings.command,
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        env!("SOBER_COMMIT"),
+        utc_now(),
+        settings.games,
+        settings.nodes,
+        settings.threads,
+        settings.seed,
+    )
+}
+
+/// The current time as `YYYY-MM-DD HH:MM:SS`, in UTC.
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil_from_days(days as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// Days since 1970-01-01 to (year, month, day) in the Gregorian calendar.
+/// origin: algorithm — Howard Hinnant's `civil_from_days` (public domain).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
 }
 
 /// Plays one game and returns its output lines.
@@ -223,6 +300,20 @@ impl Rng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_become_calendar_dates() {
+        // Reference day counts from Python's datetime.
+        for (days, date) in [
+            (0, (1970, 1, 1)),
+            (11_016, (2000, 2, 29)),
+            (19_723, (2024, 1, 1)),
+            (20_798, (2026, 12, 11)),
+            (47_541, (2100, 3, 1)),
+        ] {
+            assert_eq!(civil_from_days(days), date, "{days}");
+        }
+    }
 
     #[test]
     fn game_lines_are_well_formed() {

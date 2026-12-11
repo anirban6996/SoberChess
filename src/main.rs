@@ -44,7 +44,7 @@ fn main() -> io::Result<()> {
 }
 
 const DATAGEN_USAGE: &str =
-    "usage: sober-chess datagen <games> <out-file> [nodes=5000] [threads=1] [seed=N]";
+    "usage: sober-chess datagen <games> <out-file> [nodes=5000] [threads=1] [seed=N] [evalfile=<net>]";
 
 /// `datagen <games> <out-file>`, then optional `key=value` settings.
 fn parse_datagen(args: &[String]) -> datagen::Settings {
@@ -66,18 +66,23 @@ fn parse_datagen(args: &[String]) -> datagen::Settings {
         seed: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64),
+        evalfile: None,
+        command: format!("sober-chess datagen {}", args.join(" ")),
     };
     for arg in &args[2..] {
         let Some((key, value)) = arg.split_once('=') else {
             fail(&format!("expected key=value, got '{arg}'"));
         };
-        let number: u64 = value
-            .parse()
-            .unwrap_or_else(|_| fail(&format!("'{key}' must be a number")));
+        let number = || -> u64 {
+            value
+                .parse()
+                .unwrap_or_else(|_| fail(&format!("'{key}' must be a number")))
+        };
         match key {
-            "nodes" => settings.nodes = number.max(1),
-            "threads" => settings.threads = (number as usize).max(1),
-            "seed" => settings.seed = number,
+            "nodes" => settings.nodes = number().max(1),
+            "threads" => settings.threads = (number() as usize).max(1),
+            "seed" => settings.seed = number(),
+            "evalfile" => settings.evalfile = Some(value.to_string()),
             _ => fail(&format!("unknown setting '{key}'")),
         }
     }
