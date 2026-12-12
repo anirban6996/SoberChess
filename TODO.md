@@ -78,9 +78,14 @@ Test each with perft, unchanged node counts in `bench`, and a non-regression
 SPRT.
 
 - [ ] Make/unmake instead of copying the 280-byte board for every move
-  (`try_move` clones it; that's most of perft's time)
+  - [x] `Board::make` / `Board::unmake` with `Undo`; perft uses it (2x faster)
+  - [ ] The search (after the search-stack branches merge); null move too
+  - [ ] Pins and checkers, so most moves need no legality test
 - [ ] Magic bitboards for sliders instead of ray loops. Find our own magic
   numbers with a search, don't paste published ones.
+- [ ] Set-wise pawn moves: all pushes and captures with a few shifts of the
+  pawn bitboard, then loop over target squares only (now one pawn at a
+  time). Perft must stay identical. A good exercise to write by hand.
 - [ ] Shrink `Move` from 24 bytes to 2–4 (LEARNING.md exercise B)
 
 ## 2b. Multithreading (Lazy SMP)
@@ -126,6 +131,15 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
 
 - [ ] **Data:** the Texel generator, scaled up to 10–50 million positions
   (hours of CPU).
+- [ ] **Balanced random openings in `datagen`.** A data check (2026-12-11) found
+  White winning 45% vs Black 33%, and an average score of ±3.5–4.6 pawns: the
+  8 random opening moves often hand one side a big edge. Fix: after the random
+  moves, search the position briefly and keep it only if the score is close to
+  equal (within a margin, `origin: guess`, e.g. ±1 pawn); otherwise draw
+  another opening. Our own engine decides what's balanced, so it stays from
+  scratch (no outside opening book; `8moves_v3.pgn` is for testing only).
+- [ ] **Cap or down-weight lopsided positions** in training (|score| above a
+  few pawns, games played out to mate), and check whether that helps the net.
 - [ ] **Network:** start simple, `768 → 128 → 1` (12 piece types × 64
   squares, one accumulator per side to move: "perspective" net), clipped
   ReLU, output scaled to centipawns. Sizes are a starting guess.
@@ -135,7 +149,19 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
   down.
 - [ ] **Inference in the engine:** accumulators updated in `put_piece` and
   `remove_piece` (add or subtract one column of weights), evaluate = one
-  dot product. Embed the network with `include_bytes!`.
+  dot product.
+- [ ] **The net is a replaceable file**, `sober.nnue`: a small custom binary
+  format (header with magic, version and layer sizes; little-endian `i16`
+  weights; checksum). The engine loads it from `EvalFile` or beside the
+  binary, and falls back to the hand-written evaluation if it's missing or
+  broken. Swapping nets = replacing the file. Possibly embed a good default
+  later.
+- [ ] **GPU training** (Colab or Kaggle T4): a separate PyTorch trainer that
+  reads our data and writes the same `sober.nnue` format, so the CPUs stay
+  free for data generation and SPRTs. Still from scratch: random weights, our
+  own data only. A test checks the engine's evaluation matches the trainer's
+  on sample positions.
+- [ ] Name nets with small steps: the next one is **v1.1**.
 - [ ] **Keep both evaluations**, switchable with a UCI option, so the
   hand-written one remains for learning and comparison.
 - [ ] **Test:** SPRT against the tuned hand-written evaluation, **at a time
@@ -146,7 +172,30 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
 
 ## 5. Endgame tablebases (optional)
 
-- [ ] Small gain (5–6 pieces), large cost: 5-piece Syzygy is about 1 GB,
-  6-piece about 150 GB, and a probe is a big job to write ourselves.
+**From scratch: generate our own** with retrograde analysis (start from every
+mate and work backwards), instead of downloading Syzygy and probing it with a
+borrowed library.
+
+- [ ] 3- and 4-piece endings first: small, minutes to generate, all our code.
+- [ ] Our own file format and probe in the engine (root and search).
+- [ ] Then 5-piece if it pays off: GBs of data and hours on the test machine.
+- [ ] Small gain for the work (endings with few pieces are rare), so it comes
+  after NNUE.
 - [ ] Cheaper first use: let fastchess adjudicate games with tablebases to
   speed up SPRT matches. No engine code needed.
+
+## Also: UCI completeness
+
+Things GUIs and users expect from a standard engine. None blocks normal use;
+do them between the steps above, after the running SPRTs finish. Most order
+first.
+
+- [ ] **Pondering** (`go ponder`, `ponderhit`): think on the opponent's time.
+  Today `ponderhit` is accepted but ignored. Needs the clock to start at
+  `ponderhit`, not at `go ponder`. SPRT with pondering on for both sides.
+- [x] **`Move Overhead` option**: the time safety margin, 0–5000 ms
+  (default `MOVE_OVERHEAD_MS`, 30 ms). Slow GUIs and online play need more.
+- [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search
+  each root move outside the previous best lines.
+- [x] **`Clear Hash`** button: empties the transposition table without a new game.
+- [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.

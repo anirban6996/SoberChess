@@ -48,10 +48,6 @@ Thumbs.db
 # --- Elo test games ---
 /.elo/
 
-# --- Lab (WebAssembly build) ---
-/lab/target/
-/lab/www/sober_lab.wasm
-
 # --- Local tools and editor settings, kept out of the repo ---
 /.codetrace/
 /codetrace.toml
@@ -59,3 +55,10 @@ Thumbs.db
 
 # --- Python ---
 __pycache__/
+
+# --- Training data and nets (published as releases instead) ---
+/data/
+
+# --- Build output anywhere (e.g. a nested crate) ---
+**/target/
+*.wasm

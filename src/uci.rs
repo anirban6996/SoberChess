@@ -13,10 +13,28 @@ use std::thread::{self, JoinHandle};
 
 use crate::board::Board;
 use crate::eval::evaluate;
-use crate::movegen::{legal_moves, perft, try_move};
+use crate::movegen::{legal_moves, perft, perft_unmake, try_move};
+use crate::nnue::Network;
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
-use crate::time::Limits;
+use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
+
+/// The network loaded on `uci` if it's there (see `set_eval_file`).
+/// origin: guess — the name of our net files.
+const DEFAULT_EVAL_FILE: &str = "sober.nnue";
+
+/// `path` as given if it's a file, else (when relative) next to the engine.
+fn find_file(path: &str) -> Option<String> {
+    let given = std::path::Path::new(path);
+    if given.is_file() {
+        return Some(path.to_string());
+    }
+    if given.is_absolute() {
+        return None;
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join(given);
+    beside.is_file().then(|| beside.display().to_string())
+}
 
 const ENGINE_NAME: &str = concat!("SoberChess ", env!("CARGO_PKG_VERSION"));
 const ENGINE_AUTHOR: &str = "Anirban Bose";
@@ -102,6 +120,11 @@ struct Engine {
     skill_level: u32,
     limit_strength: bool,
     elo: u32,
+    move_overhead: u64,
+    /// The loaded NNUE (`EvalFile`), or `None` for the hand-written evaluation.
+    network: Option<Arc<Network>>,
+    /// Whether `DEFAULT_EVAL_FILE` has been looked for (once, on `uci`).
+    default_net_tried: bool,
 }
 
 impl Engine {
@@ -120,8 +143,57 @@ impl Engine {
             out,
             skill_level: MAX_LEVEL,
             limit_strength: false,
+            move_overhead: MOVE_OVERHEAD_MS,
             elo: MAX_ELO,
+            network: None,
+            default_net_tried: false,
         }
+    }
+
+    /// `EvalFile`: a network file, or empty for the hand-written evaluation.
+    /// A relative path is looked for in the working directory, then next to
+    /// the engine, so a `sober.nnue` beside the binary just works. The
+    /// default file being missing is fine (hand-written evaluation); any other
+    /// file that can't be loaded is an error, and the evaluation stays as it was.
+    fn set_eval_file(&mut self, value: &str) {
+        let network = match value {
+            "" | "<empty>" => None,
+            path => {
+                match find_file(path).map(|p| (Network::load(&p), p)) {
+                    Some((Ok(net), p)) => {
+                        let hidden = net.hidden;
+                        send(
+                            &self.out,
+                            format!(
+                                "info string NNUE loaded: {p}, {hidden} hidden, {}",
+                                net.simd().name()
+                            ),
+                        );
+                        Some(Arc::new(net))
+                    }
+                    Some((Err(e), _)) => {
+                        send(
+                            &self.out,
+                            format!("info string error: {e}; keeping the current evaluation"),
+                        );
+                        return;
+                    }
+                    None if path == DEFAULT_EVAL_FILE => None,
+                    None => {
+                        send(
+                        &self.out,
+                        format!("info string error: can't find {path}; keeping the current evaluation"),
+                    );
+                        return;
+                    }
+                }
+            }
+        };
+        // Every search thread evaluates with the same net.
+        for searcher in self.searchers() {
+            searcher.set_network(network.clone());
+        }
+        self.network = network;
     }
 
     fn apply_strength(&mut self) {
@@ -156,6 +228,13 @@ impl Engine {
                         "option name Skill Level type spin default {MAX_LEVEL} min {MIN_LEVEL} max {MAX_LEVEL}"
                     ),
                 );
+                send(&self.out, "option name Clear Hash type button");
+                send(
+                    &self.out,
+                    format!(
+                        "option name Move Overhead type spin default {MOVE_OVERHEAD_MS} min 0 max {MAX_MOVE_OVERHEAD_MS}"
+                    ),
+                );
                 send(
                     &self.out,
                     "option name UCI_LimitStrength type check default false",
@@ -172,6 +251,18 @@ impl Engine {
                         "option name Threads type spin default {DEFAULT_THREADS} min 1 max {MAX_THREADS}"
                     ),
                 );
+                // A path: an NNUE file made by trainer/train.py. Empty: the
+                // hand-written evaluation.
+                send(
+                    &self.out,
+                    format!("option name EvalFile type string default {DEFAULT_EVAL_FILE}"),
+                );
+                // The default net, if it's there. Done on `uci`, which every
+                // GUI sends first, so a later `setoption EvalFile` overrides it.
+                if !self.default_net_tried {
+                    self.default_net_tried = true;
+                    self.set_eval_file(DEFAULT_EVAL_FILE);
+                }
                 send(&self.out, "uciok");
             }
             "isready" => send(&self.out, "readyok"),
@@ -196,7 +287,8 @@ impl Engine {
             "go" => {
                 self.stop_search();
                 match args {
-                    ["perft", depth, ..] => self.perft_divide(depth),
+                    ["perft", depth, ..] => self.perft_divide(depth, true),
+                    ["perft-copy", depth, ..] => self.perft_divide(depth, false),
                     _ => self.start_search(Limits::parse(args)),
                 }
             }
@@ -214,8 +306,13 @@ impl Engine {
                 send(&self.out, format!("Hash: {:016x}", board.hash));
             }
             "eval" => {
-                let score = evaluate(&self.position.board);
+                let board = &self.position.board;
+                let score = evaluate(board);
                 send(&self.out, format!("Static eval (side to move): {score} cp"));
+                if let Some(net) = &self.network {
+                    let nnue = net.evaluate_board(board);
+                    send(&self.out, format!("NNUE eval (side to move): {nnue} cp"));
+                }
             }
             other => send(&self.out, format!("info string unknown command: {other}")),
         }
@@ -246,11 +343,15 @@ impl Engine {
     fn set_threads(&mut self, threads: usize) {
         let stop = Arc::clone(&self.stop);
         let helper_nodes = Arc::clone(&self.helper_nodes);
+        let network = self.network.clone();
         let searchers = self.searchers();
         searchers.truncate(threads.max(1));
         while searchers.len() < threads {
             let mut helper = Searcher::with_table(searchers[0].table(), Arc::clone(&stop));
             helper.join_group(Arc::clone(&helper_nodes), true);
+            // Same evaluation as the main thread. (This clears the shared
+            // table, as loading a net always does; Threads is set before play.)
+            helper.set_network(network.clone());
             searchers.push(helper);
         }
     }
@@ -277,14 +378,13 @@ impl Engine {
     }
 
     fn set_option(&mut self, args: &[&str]) {
-        // setoption name <name> value <value>
-        let name_at = args.iter().position(|&t| t == "name");
-        let value_at = args.iter().position(|&t| t == "value");
-        let (Some(n), Some(v)) = (name_at, value_at) else {
+        // setoption name <name> [value <value>]: buttons have no value.
+        let Some(n) = args.iter().position(|&t| t == "name") else {
             return;
         };
-        let name = args[n + 1..v].join(" ");
-        let value = args[v + 1..].join(" ");
+        let value_at = args.iter().position(|&t| t == "value");
+        let name = args[n + 1..value_at.unwrap_or(args.len())].join(" ");
+        let value = value_at.map_or(String::new(), |v| args[v + 1..].join(" "));
 
         self.stop_search();
         match name.to_ascii_lowercase().as_str() {
@@ -309,6 +409,14 @@ impl Engine {
                     format!("info string error: bad Skill Level '{value}'"),
                 ),
             },
+            "clear hash" => self.searcher().clear_hash(),
+            "move overhead" => match value.parse::<u64>() {
+                Ok(ms) => self.move_overhead = ms.min(MAX_MOVE_OVERHEAD_MS),
+                Err(_) => send(
+                    &self.out,
+                    format!("info string error: bad Move Overhead '{value}'"),
+                ),
+            },
             "uci_limitstrength" => {
                 self.limit_strength = value.eq_ignore_ascii_case("true");
                 self.apply_strength();
@@ -323,12 +431,14 @@ impl Engine {
                     format!("info string error: bad UCI_Elo '{value}'"),
                 ),
             },
+            "evalfile" => self.set_eval_file(value.trim()),
             _ => send(&self.out, format!("info string unknown option: {name}")),
         }
     }
 
-    fn start_search(&mut self, limits: Limits) {
+    fn start_search(&mut self, mut limits: Limits) {
         let threads = self.search_threads();
+        limits.move_overhead = Some(self.move_overhead);
         let mut searchers = self.searchers.take().expect("no search running");
         let board = self.position.board.clone();
         let history = self.position.history.clone();
@@ -392,8 +502,10 @@ impl Engine {
         }
     }
 
-    /// Prints the node count under each root move, then the total (Stockfish style).
-    fn perft_divide(&self, depth: &str) {
+    /// Prints the node count under each root move, then the total (Stockfish
+    /// style) and the time taken. `go perft` uses make/unmake on one board;
+    /// `go perft-copy` copies the board for every move, to compare the two.
+    fn perft_divide(&self, depth: &str, in_place: bool) {
         let Ok(depth) = depth.parse::<u32>() else {
             send(
                 &self.out,
@@ -402,17 +514,31 @@ impl Engine {
             return;
         };
         let board = &self.position.board;
+        let start = std::time::Instant::now();
         let mut total = 0;
         if depth == 0 {
             total = 1;
         } else {
             for m in legal_moves(board) {
-                let child = try_move(board, m).expect("legal move");
-                let nodes = perft(&child, depth - 1);
+                let mut child = try_move(board, m).expect("legal move");
+                let nodes = if in_place {
+                    perft_unmake(&mut child, depth - 1)
+                } else {
+                    perft(&child, depth - 1)
+                };
                 send(&self.out, format!("{m}: {nodes}"));
                 total += nodes;
             }
         }
+        let millis = start.elapsed().as_millis() as u64;
+        send(
+            &self.out,
+            format!(
+                "info string perft {} ms, {} nodes/s",
+                millis,
+                total * 1000 / millis.max(1)
+            ),
+        );
         send(&self.out, format!("\nNodes searched: {total}"));
     }
 }
@@ -479,6 +605,56 @@ mod tests {
         run(script.as_bytes(), Arc::new(Mutex::new(buffer.clone()))).unwrap();
         let bytes = buffer.0.lock().unwrap().clone();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn eval_file_loads_a_network_and_searches_with_it() {
+        let net = crate::nnue::tests::random_network(16, 9);
+        let path = std::env::temp_dir().join(format!("sober-test-{}.nnue", std::process::id()));
+        std::fs::write(&path, net.to_bytes()).unwrap();
+        let out = session(&format!(
+            "setoption name EvalFile value {}\nposition startpos\neval\ngo depth 4\n",
+            path.display()
+        ));
+        std::fs::remove_file(&path).ok();
+        assert!(out.contains("NNUE loaded"), "{out}");
+        assert!(out.contains("NNUE eval (side to move)"), "{out}");
+        assert_ne!(bestmove(&out), "0000");
+
+        let bad = session("setoption name EvalFile value /no/such/file\n");
+        assert!(bad.contains("info string error"), "{bad}");
+
+        // The default name, missing: quietly the hand-written evaluation.
+        let quiet = session("setoption name EvalFile value sober-test-missing-default.nnue\n");
+        assert!(quiet.contains("can't find"), "{quiet}");
+        assert!(session("uci\n").contains("option name EvalFile type string default sober.nnue"));
+    }
+
+    /// Lazy SMP with a net: helpers added before or after `EvalFile` all get
+    /// it (debug builds check every NNUE update during the search).
+    #[test]
+    fn threads_and_eval_file_work_together() {
+        let net = crate::nnue::tests::random_network(16, 5);
+        let path = std::env::temp_dir().join(format!("sober-smp-{}.nnue", std::process::id()));
+        std::fs::write(&path, net.to_bytes()).unwrap();
+        for script in [
+            format!(
+                "setoption name Threads value 3\nsetoption name EvalFile value {}\n",
+                path.display()
+            ),
+            format!(
+                "setoption name EvalFile value {}\nsetoption name Threads value 3\n",
+                path.display()
+            ),
+        ] {
+            let out = session(&format!(
+                "{script}position startpos moves e2e4 d7d5\ngo depth 6\n"
+            ));
+            assert!(out.contains("NNUE loaded"), "{out}");
+            assert!(out.contains("info depth 6 "), "{out}");
+            assert_ne!(bestmove(&out), "0000");
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     fn bestmove(output: &str) -> &str {
@@ -572,8 +748,10 @@ mod tests {
 
     #[test]
     fn perft_command() {
-        let out = session("position startpos\ngo perft 3\n");
-        assert!(out.ends_with("Nodes searched: 8902\n"));
+        for command in ["perft", "perft-copy"] {
+            let out = session(&format!("position startpos\ngo {command} 3\n"));
+            assert!(out.ends_with("Nodes searched: 8902\n"), "{command}: {out}");
+        }
     }
 
     #[test]
@@ -583,10 +761,26 @@ mod tests {
     }
 
     #[test]
+    fn clear_hash_button() {
+        assert!(session("uci\n").contains("option name Clear Hash type button"));
+        // A button has no value; after a search, clearing must be accepted
+        // silently and the engine must still search.
+        let out = session(
+            "position startpos\ngo depth 3\nisready\nsetoption name Clear Hash\nisready\ngo depth 2\nisready\n",
+        );
+        assert!(
+            !out.contains("unknown option") && !out.contains("error"),
+            "{out}"
+        );
+        assert_eq!(out.matches("bestmove").count(), 2, "{out}");
+    }
+
+    #[test]
     fn strength_options() {
         let out = session("uci\n");
         assert!(out.contains("option name Skill Level type spin default 20 min 1 max 20"));
         assert!(out.contains("option name UCI_LimitStrength type check default false"));
+        assert!(out.contains("option name Move Overhead type spin default 30 min 0 max 5000"));
         assert!(out.contains("option name UCI_Elo type spin"));
 
         // The weakest level still finishes depth 1 and plays a legal move,

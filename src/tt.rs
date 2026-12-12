@@ -174,7 +174,7 @@ fn pack_move(m: Move) -> u16 {
         MoveFlag::Promotion(PieceType::Rook) => 8,
         MoveFlag::Promotion(_) => 9,
     };
-    m.from as u16 | (m.to as u16) << 6 | kind << 12
+    m.from() as u16 | (m.to() as u16) << 6 | kind << 12
 }
 
 fn unpack_move(bits: u16) -> Move {

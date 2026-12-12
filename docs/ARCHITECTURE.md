@@ -103,9 +103,13 @@ Move generation has two stages:
 2. **Legality.** `try_move` clones the board, plays the move, and rejects it
    if `in_check(&next, mover)`. `legal_moves` keeps the ones that pass.
 
-Copying a 280-byte board per move is simple and cheap enough. It is now the
-largest cost in perft; *make/unmake* (undo the move instead of copying) is the
-usual next step. The search
+Copying a 280-byte board per move is simple and safe, but it was the largest
+cost in perft. `Board::make` plays a move in place and returns an `Undo` (the
+captured piece, castling rights, en passant square, half-move clock and hash:
+what the move alone doesn't tell you), and `Board::unmake` restores the board
+exactly. `go perft` uses it and runs about twice as fast as `go perft-copy`
+(about 19.9M vs 9.4–10.7M nodes/s on the Kiwipete position, depth 5). The
+search still copies; moving it to make/unmake is the next step. The search
 calls `try_move` itself, so it never generates a separate legal-move list.
 
 `attackers(board, sq, by)` works *backwards from the target square*: a
@@ -283,7 +287,7 @@ Two threads, plus helpers when the `Threads` option is above 1:
   writer is an in-memory buffer, which makes UCI sessions testable.
 - **Stack.** The search thread is created with a 64 MB stack
   (`SEARCH_THREAD_STACK`), so deep recursion is safe even in debug builds,
-  where `negamax_node` frames are about 1.6 KB.
+  where `negamax` frames are about 1.6 KB.
 - **End of input.** At end of input, `finish()` waits for a normal search to
   complete, or stops an infinite one. That's why piped scripts such as
   `echo "go depth 6" | sober-chess` still print `bestmove`.
@@ -308,24 +312,14 @@ avoids a dependency on a random-number crate.
 
 At level 20 both are off, and `bench` is unaffected.
 
-## Lab build (`lab/`, `#[cfg(sober_lab)]`)
-
-`search.rs` and `eval.rs` contain `lab!(…)` hook lines. A `lab!` macro
-expands to a call into `crate::trace` only when the `sober_lab` cfg is set.
-Only `lab/build.rs` sets it, so the engine itself compiles them to nothing.
-`bench` node counts are identical with and without the hooks.
-
-`lab/` includes the engine's files through `#[path]` and compiles them to
-WebAssembly. See [lab/README.md](../lab/README.md).
-
 ## Testing
 
 | Check | Catches | Run |
 | --- | --- | --- |
 | Unit tests in each file | Regressions in one module: FEN round trips, perft counts for 5 standard positions, the hash after every move against a recompute, mates found, evaluation symmetry, time budgets, UCI sessions | `cargo test --release` |
 | Random-mover match (ignored by default) | A search that loses to random play | `cargo test --release -- --ignored` |
-| `bench 5` node count: **1,281,958** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
-| CI | Formatting, Clippy (`-D warnings`), tests, the lab build | every push and pull request |
+| `bench 5` node count: **58,803** | Any change to search behaviour. Refactors and speed-ups must leave it unchanged | `cargo run --release -- bench 5` |
+| CI | Formatting, Clippy (`-D warnings`), tests, bench | every push and pull request |
 | Games against Stockfish or an older version | Playing strength | `scripts/elo.sh`, [TOOLS.md](TOOLS.md) |
 
 ## Known limits

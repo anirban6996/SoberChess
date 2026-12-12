@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Measure SoberChess's rating by playing it against strength-limited Stockfish
-# (UCI_LimitStrength / UCI_Elo, which Stockfish calibrates to CCRL 40/4 Elo),
-# and keep a history of results in docs/ELO.md.
+# (UCI_LimitStrength / UCI_Elo, which Stockfish calibrates at 120s+1s and
+# anchors to CCRL 40/4), and keep a history of results in docs/ELO.md.
+#
+# The default time control is that calibration TC, 120+1, so ratings are on
+# Stockfish's scale. A shorter TC (e.g. TC=10+0.1) is fine for a quick look,
+# but label it as such: it isn't comparable.
 #
 #   scripts/elo.sh                         play a new run, then report and save it
 #   NOTE="null-move pruning" scripts/elo.sh   same, with a note for the history table
@@ -19,12 +23,14 @@
 #   LEVELS       Stockfish UCI_Elo values to play (1320..3190); pick ones where
 #                SoberChess scores 25-75%, around its last rating
 #   ROUNDS       game pairs per level (each pair = one opening, both colours)
-#   TC           time control, fastchess syntax: base+inc in seconds
+#   TC           time control, fastchess syntax: base+inc in seconds (default
+#                120+1, Stockfish's UCI_Elo calibration TC)
 #   CONCURRENCY  games in parallel (default: number of CPUs)
 #   HASH         hash MB for both engines
 #   NOTE         short text for the history table: what changed in this version
 #
 # The error bar is roughly ±700/sqrt(games) Elo: 300 games give about ±40.
+# At 120+1, 300 games take about 2.5 hours at 8 games in parallel.
 
 set -euo pipefail
 
@@ -37,7 +43,7 @@ mkdir -p "$RUNS"
 
 LEVELS="${LEVELS:-1900 2100 2300}"
 ROUNDS="${ROUNDS:-50}"
-TC="${TC:-10+0.1}"
+TC="${TC:-120+1}"
 CONCURRENCY="${CONCURRENCY:-$(nproc)}"
 HASH="${HASH:-64}"
 NOTE="${NOTE:-}"
