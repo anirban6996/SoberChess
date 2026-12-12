@@ -153,6 +153,19 @@ const LMR_TABLE_SIZE: usize = 64;
 /// origin: derived.
 const LMR_MIN_DEPTH: i32 = 3;
 
+/// Singular extension: from this depth on, check whether the hash move is the
+/// only good one, and if so search it one ply deeper.
+/// origin: guess — the check costs a search of its own, so only where the
+/// subtree is big enough to pay for it. To be tuned by SPRT.
+const SINGULAR_MIN_DEPTH: i32 = 8;
+/// The hash entry's search may be at most this much shallower than ours.
+/// origin: guess. To be tuned by SPRT.
+const SINGULAR_MAX_DEPTH_GAP: i32 = 3;
+/// "The only good one": every other move scores at least this many centipawns
+/// per ply of depth worse.
+/// origin: guess. To be tuned by SPRT.
+const SINGULAR_MARGIN: i32 = 2;
+
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
 /// Score for delivering mate right now; mate in N plies scores `MATE - N`.
@@ -185,6 +198,9 @@ pub struct Searcher {
     /// The same, but for a quiet move as a reply to the move before it:
     /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
     reply_history: Vec<[i16; REPLIES]>,
+    /// `excluded[ply]`: the move left out of the search at `ply`, to see how
+    /// good the others are (see SINGULAR_MIN_DEPTH).
+    excluded: [Option<Move>; MAX_PLY],
     /// `static_evals[ply]`: the static evaluation at `ply` on the current line,
     /// `None` when in check there.
     static_evals: [Option<i32>; MAX_PLY],
@@ -200,6 +216,8 @@ pub struct Searcher {
     path: Vec<u64>,
     nodes: u64,
     seldepth: usize,
+    /// The current iteration's depth.
+    root_depth: i32,
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
     stopped: bool,
@@ -244,6 +262,7 @@ impl Searcher {
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
             reply_history: vec![[0; REPLIES]; PREVIOUS_MOVES],
+            excluded: [None; MAX_PLY],
             static_evals: [None; MAX_PLY],
             reductions: Box::new(reduction_table()),
             played: [None; MAX_PLY],
@@ -251,6 +270,7 @@ impl Searcher {
             path: Vec::new(),
             nodes: 0,
             seldepth: 0,
+            root_depth: 0,
             stop_signal,
             stopped: false,
             finishing_depth_one: false,
@@ -424,6 +444,7 @@ impl Searcher {
             let iteration_start = self.start.elapsed();
             let nodes_before = self.nodes;
             self.seldepth = 0;
+            self.root_depth = depth;
             // Aspiration window: search a narrow window around the last score.
             // If the score falls outside it, widen that side and search again,
             // twice as wide each time.
@@ -545,7 +566,10 @@ impl Searcher {
             return self.quiescence(board, alpha, beta, ply);
         }
 
-        let tt_entry = self.tt.probe(board.hash);
+        // With a move left out this isn't the position the table knows, so
+        // neither read its result nor store ours.
+        let excluded = self.excluded[ply];
+        let tt_entry = self.tt.probe(board.hash).filter(|_| excluded.is_none());
         let tt_move = tt_entry.and_then(|e| e.best_move);
         if let Some(entry) = tt_entry.filter(|_| !is_root) {
             if let Some(score) = usable_score(&entry, depth, alpha, beta, ply) {
@@ -590,6 +614,7 @@ impl Searcher {
         // left, where being forced to move can be the problem (zugzwang).
         if zero_window
             && !in_check
+            && excluded.is_none()
             && depth >= NULL_MOVE_MIN_DEPTH
             && !self.null_move_at(ply.wrapping_sub(1))
             && beta.abs() < MATE_BOUND
@@ -621,6 +646,17 @@ impl Searcher {
             }
         }
 
+        // Not in check, where the line is a ply deeper already: both together
+        // would never let a series of checks come to an end.
+        let singular = if in_check {
+            None
+        } else {
+            self.singular_move(board, tt_entry, depth, ply)
+        };
+        if self.stopped {
+            return 0;
+        }
+
         let mut moves = generate_pseudo_legal_moves(board);
         let mut scores = [0; MAX_MOVES];
         for (score, &m) in scores.iter_mut().zip(moves.iter()) {
@@ -639,6 +675,9 @@ impl Searcher {
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             let m = moves[i];
+            if Some(m) == excluded {
+                continue;
+            }
             let quiet = !is_tactical(board, m);
             let parent_hash = board.hash;
             let mover = board.side;
@@ -695,7 +734,9 @@ impl Searcher {
             self.path.push(parent_hash);
             self.played[ply] = previous_move_index(&parent_squares, m);
             let score = if legal_moves == 1 {
-                -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                // The hash move comes first, so only the first can be singular.
+                let extension = i32::from(Some(m) == singular);
+                -self.negamax(board, depth - 1 + extension, -beta, -alpha, ply + 1)
             } else {
                 // Late move reduction: a quiet move this late in the ordering
                 // rarely beats alpha, so try it shallower first. Not for
@@ -753,6 +794,10 @@ impl Searcher {
             }
         }
 
+        if excluded.is_some() {
+            // `alpha` when there's no other move at all: none is good enough.
+            return if legal_moves == 0 { alpha } else { best_score };
+        }
         if legal_moves == 0 {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
@@ -765,6 +810,37 @@ impl Searcher {
             best_move,
         );
         best_score
+    }
+
+    /// The hash move, if a shallower search says every other move is clearly
+    /// worse: the whole line hangs on it, so it's worth a closer look.
+    fn singular_move(
+        &mut self,
+        board: &mut Board,
+        tt_entry: Option<Entry>,
+        depth: i32,
+        ply: usize,
+    ) -> Option<Move> {
+        // Past twice the iteration's depth no more extensions, so that a long
+        // forced line can't make the search explode.
+        if ply == 0 || depth < SINGULAR_MIN_DEPTH || ply as i32 >= 2 * self.root_depth {
+            return None;
+        }
+        let entry = tt_entry?;
+        let m = entry.best_move?;
+        // The hash score must be a real one or a minimum: a maximum doesn't say
+        // that the move is any good.
+        if entry.bound == Bound::Upper
+            || entry.depth < depth - SINGULAR_MAX_DEPTH_GAP
+            || entry.score.abs() >= MATE_BOUND
+        {
+            return None;
+        }
+        let target = entry.score - SINGULAR_MARGIN * depth;
+        self.excluded[ply] = Some(m);
+        let score = self.negamax(board, (depth - 1) / 2, target - 1, target, ply);
+        self.excluded[ply] = None;
+        (score < target).then_some(m)
     }
 
     /// Searches captures and promotions only (all moves when in check) until the
@@ -1166,6 +1242,34 @@ mod tests {
         // Without a mate, the 100th half-move is a draw.
         let (_, score) = search("7k/8/8/8/8/8/8/KR6 w - - 99 120", 3);
         assert_eq!(score, 0);
+    }
+
+    #[test]
+    fn finds_the_only_good_move() {
+        // White's queen is attacked, and taking the rook is mate: nothing else
+        // comes close.
+        let fen = "3r2k1/5ppp/8/8/8/8/3Q1PPP/6K1 w - - 0 1";
+        let mut board = Board::from_fen(fen).unwrap();
+        let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        searcher.root_depth = SINGULAR_MIN_DEPTH;
+        let moves = legal_moves(&board);
+        let find = |name: &str| *moves.iter().find(|m| m.to_string() == name).unwrap();
+        let mut singular = |name: &str, score: i32| {
+            let entry = Entry {
+                key: board.hash,
+                best_move: Some(find(name)),
+                score,
+                depth: SINGULAR_MIN_DEPTH,
+                bound: Bound::Exact,
+            };
+            let found = searcher.singular_move(&mut board, Some(entry), SINGULAR_MIN_DEPTH, 1);
+            assert!(searcher.excluded.iter().all(Option::is_none));
+            found
+        };
+        assert_eq!(singular("d2d8", 900), Some(find("d2d8")));
+        // A quiet king move with the same score isn't the only good one: the
+        // capture is at least as good.
+        assert_eq!(singular("g1f1", -900), None);
     }
 
     #[test]
