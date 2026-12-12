@@ -8,7 +8,8 @@
 //! - `quiescence` resolves captures at the leaves so the evaluation is never
 //!   taken in the middle of an exchange.
 //! - Moves are ordered: TT move, captures (MVV-LVA), queen promotions,
-//!   killer moves, then quiet moves by history score.
+//!   killer moves, then quiet moves by history score: how often the move
+//!   caused a cutoff, in general and as a reply to the move just before it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -57,6 +58,18 @@ const ORDER_LOSING_CAPTURE: i32 = -100_000;
 /// below the killer-move priority.
 /// origin: derived — must stay below ORDER_KILLERS (79,000).
 const HISTORY_LIMIT: i32 = 50_000;
+
+/// Reply-history scores approach this and never pass it (see `raise`).
+/// origin: derived — added to a history score (at most HISTORY_LIMIT), the sum
+/// must stay below ORDER_KILLERS (79,000), and it must fit in an `i16`.
+const REPLY_HISTORY_LIMIT: i32 = 28_000;
+/// Rows of the reply table: the previous move as (piece with colour, to).
+/// origin: derived — 12 pieces × 64 squares.
+const PREVIOUS_MOVES: usize = 12 * 64;
+/// Columns: the reply as (piece, to). Its colour is always the opposite of the
+/// previous move's, so it needs no index of its own.
+/// origin: derived — 6 pieces × 64 squares.
+const REPLIES: usize = 6 * 64;
 
 /// How often (in nodes) to check the clock and the stop flag.
 /// origin: guess — a common choice; a power of two so the check is a mask.
@@ -150,6 +163,12 @@ pub struct Searcher {
     null_moves: [bool; MAX_PLY],
     /// Cutoff counts for quiet moves, indexed `[from][to]`.
     history: Box<[[i32; 64]; 64]>,
+    /// The same, but for a quiet move as a reply to the move before it:
+    /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
+    reply_history: Vec<[i16; REPLIES]>,
+    /// `played[ply]`: the move made at `ply` on the current line, as a row of
+    /// `reply_history`. `None` for a null move, which has no piece.
+    played: [Option<usize>; MAX_PLY],
     /// Triangular principal-variation table: `pv[ply]` is the best line from `ply`.
     pv: Vec<Vec<Move>>,
     /// Hashes of every position from the game start up to the current node's
@@ -200,6 +219,8 @@ impl Searcher {
             killers: [[None; 2]; MAX_PLY],
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
+            reply_history: vec![[0; REPLIES]; PREVIOUS_MOVES],
+            played: [None; MAX_PLY],
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
             path: Vec::new(),
             nodes: 0,
@@ -314,6 +335,7 @@ impl Searcher {
     /// helper threads, whose table the main thread clears once for all.
     pub fn forget_game(&mut self) {
         *self.history = [[0; 64]; 64];
+        self.reply_history.fill([0; REPLIES]);
         self.killers = [[None; 2]; MAX_PLY];
         self.noise_seed = random_seed();
     }
@@ -341,6 +363,9 @@ impl Searcher {
         self.stopped = false;
         self.killers = [[None; 2]; MAX_PLY];
         self.age_history();
+        for score in self.reply_history.iter_mut().flatten() {
+            *score /= 2;
+        }
         self.path.clear();
         self.path.extend_from_slice(game_history);
 
@@ -548,6 +573,7 @@ impl Searcher {
             let squares = board.grid; // a null move moves no piece
             self.update_accumulators(&squares, board, ply);
             self.null_moves[ply] = true;
+            self.played[ply] = None;
             let score = -self.negamax(
                 board,
                 depth - 1 - NULL_MOVE_REDUCTION,
@@ -632,6 +658,7 @@ impl Searcher {
             }
 
             self.path.push(parent_hash);
+            self.played[ply] = previous_move_index(&parent_squares, m);
             let score = if legal_moves == 1 {
                 -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             } else {
@@ -681,7 +708,7 @@ impl Searcher {
             }
             if score >= beta {
                 if quiet {
-                    self.record_quiet_cutoff(m, depth, ply);
+                    self.record_quiet_cutoff(board, m, depth, ply);
                 }
                 break;
             }
@@ -768,6 +795,7 @@ impl Searcher {
                 continue;
             }
             self.update_accumulators(&parent_squares, board, ply);
+            self.played[ply] = previous_move_index(&parent_squares, moves[i]);
             let score = -self.quiescence(board, -beta, -alpha, ply + 1);
             board.unmake(moves[i], undo);
             if self.stopped {
@@ -856,10 +884,26 @@ impl Searcher {
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];
         }
-        self.history[m.from()][m.to()]
+        let as_reply = self
+            .reply_slot(board, m, ply)
+            .map_or(0, |(row, column)| self.reply_history[row][column] as i32);
+        self.history[m.from()][m.to()] + as_reply
     }
 
-    fn record_quiet_cutoff(&mut self, m: Move, depth: i32, ply: usize) {
+    /// Where `reply_history` keeps `m`, played at `ply` on `board`. `None` at
+    /// the root and after a null move, where there's no move to reply to.
+    fn reply_slot(&self, board: &Board, m: Move, ply: usize) -> Option<(usize, usize)> {
+        let row = self.played[ply.checked_sub(1)?]?;
+        let piece = board.grid[m.from()]?;
+        Some((row, piece.kind.index() * 64 + m.to()))
+    }
+
+    /// Rewards a quiet move that caused a beta cutoff. `board` is the position
+    /// before the move.
+    fn record_quiet_cutoff(&mut self, board: &Board, m: Move, depth: i32, ply: usize) {
+        if let Some((row, column)) = self.reply_slot(board, m, ply) {
+            raise(&mut self.reply_history[row][column], depth * depth);
+        }
         let killers = &mut self.killers[ply];
         if killers[0] != Some(m) {
             killers[1] = killers[0];
@@ -884,6 +928,22 @@ impl Searcher {
         line.push(m);
         line.extend_from_slice(&tail[0]);
     }
+}
+
+/// The row of `reply_history` for `m`, given the squares before it was played.
+fn previous_move_index(squares: &[Option<Piece>; 64], m: Move) -> Option<usize> {
+    let piece = squares[m.from()]?;
+    Some((piece.color.index() * 6 + piece.kind.index()) * 64 + m.to())
+}
+
+/// Adds `bonus` to a reply-history score, scaled down by how close the score
+/// already is to the limit. It can then never pass the limit, so the big table
+/// doesn't have to be halved in the middle of a search.
+/// origin: algorithm — exponential approach to a limit.
+fn raise(score: &mut i16, bonus: i32) {
+    let bonus = bonus.min(REPLY_HISTORY_LIMIT);
+    let old = *score as i32;
+    *score = (old + bonus - old * bonus / REPLY_HISTORY_LIMIT) as i16;
 }
 
 /// Moves the highest-scored remaining move to `index` (lazy selection sort: a
@@ -1066,6 +1126,50 @@ mod tests {
         let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
         assert_eq!(best.unwrap().to_string(), "a1a8");
         assert_eq!(depths, [1]);
+    }
+
+    #[test]
+    fn reply_history_approaches_its_limit_and_never_passes_it() {
+        let mut score = 0;
+        raise(&mut score, 9);
+        assert_eq!(score, 9);
+        for bonus in [1, 100, 128 * 128, i16::MAX as i32].repeat(1000) {
+            let before = score;
+            raise(&mut score, bonus);
+            assert!(score >= before && score as i32 <= REPLY_HISTORY_LIMIT);
+        }
+        assert_eq!(score as i32, REPLY_HISTORY_LIMIT);
+        // Quiet moves must stay below the killer moves.
+        const { assert!(HISTORY_LIMIT + REPLY_HISTORY_LIMIT < ORDER_KILLERS[1]) };
+    }
+
+    #[test]
+    fn a_reply_is_only_rewarded_after_the_same_move() {
+        let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        let mut board = Board::from_fen(crate::board::START_FEN).unwrap();
+        let find = |board: &Board, name: &str| {
+            let moves = legal_moves(board);
+            *moves.iter().find(|m| m.to_string() == name).unwrap()
+        };
+        // After 1. e4, the reply Nf6 causes a cutoff.
+        let e4 = find(&board, "e2e4");
+        let after_e4 = previous_move_index(&board.grid, e4);
+        let after_d4 = previous_move_index(&board.grid, find(&board, "d2d4"));
+        board.make(e4);
+        let knight = find(&board, "g8f6");
+        searcher.played[0] = after_e4;
+        searcher.record_quiet_cutoff(&board, knight, 5, 1);
+        searcher.killers[1] = [None; 2];
+
+        // Both tables count after 1. e4, only the general one otherwise.
+        assert_eq!(searcher.order_score(&board, knight, None, 1), 50);
+        for previous in [after_d4, None] {
+            searcher.played[0] = previous;
+            assert_eq!(searcher.order_score(&board, knight, None, 1), 25);
+        }
+        searcher.forget_game();
+        searcher.played[0] = after_e4;
+        assert_eq!(searcher.order_score(&board, knight, None, 1), 0);
     }
 
     #[test]
