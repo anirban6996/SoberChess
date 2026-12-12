@@ -210,7 +210,8 @@ impl Searcher {
         let score = match &self.nnue {
             Some(net) => {
                 let width = 2 * net.hidden;
-                let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
+                let acc = &self.accumulators[ply * width..][..width];
+                let score = net.evaluate(acc, board.side, board.occupied().count_ones());
                 // The incrementally updated accumulators must match a fresh sum.
                 debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
                 // A net's output has no built-in limit; keep it below the

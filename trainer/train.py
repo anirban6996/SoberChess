@@ -2,10 +2,12 @@
 
     python3 train.py data.bin [--out sober.nnue] [--hidden 128] [--epochs 30]
                     [--batch 16384] [--lr 0.001] [--result-weight 0.25] [--seed 1]
+                    [--buckets 1]
 
 The GPU twin of `sober-chess nnue-train` (src/nnue_train.rs): the same network,
 starting weights, scale fit, target, loss, optimiser and conversion to integers,
-so it writes the same file format (src/nnue.rs, "SBNN" version 1) and the
+so it writes the same file format (src/nnue.rs, "SBNN" version 1; version 2
+with --buckets above 1) and the
 engine loads it with `setoption name EvalFile value sober.nnue`. Data comes from
 prep_data.py (our own self-play only).
 
@@ -17,6 +19,9 @@ Differences from the CPU trainer, both to use the GPU's speed:
 The network, for a position with side to move `us`:
     768 inputs per point of view -> H hidden, clipped ReLU to [0, 1], twice
     (ours, theirs) -> 1 output in units of `scale` centipawns.
+With --buckets B there are B output layers instead of one, and each position
+uses the one for its number of pieces (nnue.rs's `bucket`): the hidden layer
+is shared, the weighing of it differs between the opening and the endgame.
 """
 import argparse, math, struct, time
 
@@ -26,7 +31,7 @@ import torch
 INPUTS = 768
 PAD = 768
 MAGIC = b'SBNN'
-VERSION = 1
+VERSION_ONE_OUTPUT, VERSION_BUCKETS = 1, 2
 RECORD = np.dtype([('pieces', '<u2', 32), ('score', '<i2'), ('result', 'u1'), ('stm', 'u1')])
 
 # All as in src/nnue_train.rs (see the origin notes there).
@@ -61,7 +66,13 @@ def load(path):
     score = data['score'].astype(np.float64)
     result = data['result'].astype(np.float64) / 2
     stm = data['stm'].astype(bool)  # True = Black to move
-    return ours, theirs, score, result, stm, data['pieces']
+    count = (data['pieces'] != PAD).sum(1)  # pieces on the board, kings included
+    return ours, theirs, score, result, stm, data['pieces'], count
+
+
+def bucket_of(count, buckets):
+    """nnue.rs's Network::bucket: the 32 piece counts split evenly."""
+    return np.minimum((np.maximum(count, 1) - 1) * buckets // 32, buckets - 1)
 
 
 def fit_scale(score, result):
@@ -92,17 +103,19 @@ def split_mix(state):
 
 
 class Net(torch.nn.Module):
-    def __init__(self, hidden, seed):
+    def __init__(self, hidden, seed, buckets=1):
         super().__init__()
         self.hidden = hidden
+        self.buckets = buckets
         # One row per input, plus a zero row for empty piece slots.
         self.w1 = torch.nn.Embedding(INPUTS + 1, hidden, padding_idx=PAD)
         self.b1 = torch.nn.Parameter(torch.full((hidden,), INIT_HIDDEN_BIAS))
-        self.w2 = torch.nn.Parameter(torch.empty(2 * hidden))
-        self.b2 = torch.nn.Parameter(torch.zeros(()))
-        # Starting weights: the same random sequence as Model::random.
+        self.w2 = torch.nn.Parameter(torch.empty(buckets, 2 * hidden))
+        self.b2 = torch.nn.Parameter(torch.zeros(buckets))
+        # Starting weights: the same random sequence as Model::random (with
+        # one bucket exactly; more buckets continue the sequence).
         state, values = seed, []
-        for _ in range(INPUTS * hidden + 2 * hidden):
+        for _ in range(INPUTS * hidden + buckets * 2 * hidden):
             state, v = split_mix(state)
             values.append((v >> 11) / float(1 << 53) * 2 - 1)
         values = np.array(values, dtype=np.float32)
@@ -110,13 +123,18 @@ class Net(torch.nn.Module):
             self.w1.weight[:INPUTS] = torch.from_numpy(values[:INPUTS * hidden] * INIT_FIRST_LAYER).view(INPUTS, hidden)
             self.w1.weight[PAD] = 0
             init_output = 1 / math.sqrt(2 * hidden)
-            self.w2.copy_(torch.from_numpy(values[INPUTS * hidden:] * init_output))
+            self.w2.copy_(torch.from_numpy(values[INPUTS * hidden:] * init_output).view(buckets, 2 * hidden))
 
-    def forward(self, ours, theirs):
+    def forward(self, ours, theirs, bucket):
         h = self.hidden
         a = (self.w1(ours.long()).sum(1) + self.b1).clamp(0, 1)
         b = (self.w1(theirs.long()).sum(1) + self.b1).clamp(0, 1)
-        return a @ self.w2[:h] + b @ self.w2[h:] + self.b2
+        if self.buckets == 1:
+            # The single-output sum exactly as before buckets, so a one-bucket
+            # net trains to the same numbers bit for bit (on the CPU).
+            return a @ self.w2[0, :h] + b @ self.w2[0, h:] + self.b2[0]
+        w = self.w2[bucket.long()]  # each position's own output layer
+        return (a * w[:, :h]).sum(1) + (b * w[:, h:]).sum(1) + self.b2[bucket.long()]
 
 
 def round_away(x):
@@ -129,8 +147,8 @@ def quantise(net, scale):
     qb from the largest output weight, both as large as i16 allows."""
     w1 = net.w1.weight.detach().cpu().double().numpy()[:INPUTS]
     b1 = net.b1.detach().cpu().double().numpy()
-    w2 = net.w2.detach().cpu().double().numpy()
-    b2 = float(net.b2.detach().cpu())
+    w2 = net.w2.detach().cpu().double().numpy().reshape(-1)  # bucket by bucket
+    b2 = net.b2.detach().cpu().double().numpy()
     top32 = -np.sort(-np.abs(w1), axis=0)[:32].sum(0)
     largest_sum = max(1.0, float((np.abs(b1) + top32).max()))
     qa = int(min(max(math.floor(32767 / largest_sum), 1), 32767))
@@ -138,21 +156,25 @@ def quantise(net, scale):
     largest_w2 = max(1e-6, float(np.abs(w2_cp).max()))
     qb = max(int(math.floor(32767 / largest_w2)), 1)
     return {
-        'hidden': net.hidden, 'qa': qa, 'qb': qb,
+        'hidden': net.hidden, 'buckets': net.buckets, 'qa': qa, 'qb': qb,
         'w1': round_away(w1 * qa).astype(np.int16),
         'b1': round_away(b1 * qa).astype(np.int16),
         'w2': round_away(w2_cp * qb).astype(np.int16),
-        'b2': int(round_away(np.array(b2 * scale * qa * qb))),
+        'b2': round_away(b2 * scale * qa * qb).astype(np.int64),
     }
 
 
 def to_bytes(q):
-    out = MAGIC + struct.pack('<IIii', VERSION, q['hidden'], q['qa'], q['qb'])
+    """Version 1 for one bucket (older engines load it), else version 2."""
+    if q['buckets'] == 1:
+        out = MAGIC + struct.pack('<IIii', VERSION_ONE_OUTPUT, q['hidden'], q['qa'], q['qb'])
+    else:
+        out = MAGIC + struct.pack('<IIiiI', VERSION_BUCKETS, q['hidden'], q['qa'], q['qb'], q['buckets'])
     out += q['w1'].astype('<i2').tobytes() + q['b1'].astype('<i2').tobytes() + q['w2'].astype('<i2').tobytes()
-    return out + struct.pack('<q', q['b2'])
+    return out + q['b2'].astype('<i8').tobytes()
 
 
-def integer_eval(q, ours, theirs):
+def integer_eval(q, ours, theirs, bucket):
     """The engine's Network::evaluate, in numpy, for checking: centipawns for
     the side to move."""
     ours, theirs = ours.astype(np.int64), theirs.astype(np.int64)
@@ -160,7 +182,8 @@ def integer_eval(q, ours, theirs):
     h, qa = q['hidden'], q['qa']
     a = np.clip(w1[ours].sum(1) + q['b1'], 0, qa)
     b = np.clip(w1[theirs].sum(1) + q['b1'], 0, qa)
-    total = q['b2'] + a @ q['w2'][:h].astype(np.int64) + b @ q['w2'][h:].astype(np.int64)
+    w2 = q['w2'].astype(np.int64).reshape(q['buckets'], 2 * h)[bucket]
+    total = q['b2'][bucket] + (a * w2[:, :h]).sum(1) + (b * w2[:, h:]).sum(1)
     d = qa * q['qb']
     return np.sign(total) * (np.abs(total) // d)  # Rust's / truncates toward zero
 
@@ -198,11 +221,17 @@ def main():
     # origin: measured — 0.25 beat 0.5 by about 100 Elo on the v2.0 data (docs/NNUE-V2.0.md).
     p.add_argument('--result-weight', type=float, default=0.25)
     p.add_argument('--seed', type=int, default=1)
+    # Output layers, picked by the number of pieces on the board. 1 = one
+    # output (net v2.0 and before).
+    # origin: setting — 8 is the v2.1 experiment (4 piece counts per bucket).
+    p.add_argument('--buckets', type=int, default=1)
     args = p.parse_args()
+    assert 1 <= args.buckets <= 31, 'buckets: 1 to 31 (nnue.rs MAX_BUCKETS)'
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     print(f'device: {device}')
 
-    ours, theirs, score, result, stm, pieces = load(args.data)
+    ours, theirs, score, result, stm, pieces, count = load(args.data)
+    bucket = bucket_of(count, args.buckets)
     n = len(score)
     cut = n - n // VALIDATION_SHARE
     print(f'{cut} training positions, {n - cut} for validation')
@@ -218,18 +247,24 @@ def main():
     g = lambda x, dt: torch.as_tensor(np.ascontiguousarray(x)).to(device=device, dtype=dt)
     t_ours, t_theirs = g(ours[:cut], torch.int16), g(theirs[:cut], torch.int16)
     t_target = g(target[:cut], torch.float32)
+    t_bucket = g(bucket[:cut], torch.int8)
     v_ours, v_theirs = g(ours[cut:], torch.int16), g(theirs[cut:], torch.int16)
     v_target = g(target[cut:], torch.float32)
+    v_bucket = g(bucket[cut:], torch.int8)
+    if args.buckets > 1:
+        per = np.bincount(bucket, minlength=args.buckets)
+        print('positions per bucket (fewest pieces first): ' + ', '.join(str(int(x)) for x in per))
 
     torch.manual_seed(args.seed)
-    net = Net(args.hidden, args.seed).to(device)
+    net = Net(args.hidden, args.seed, args.buckets).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(0.9, 0.999), eps=1e-8)
 
-    def error(o, t, y):
+    def error(o, t, k, y):
         with torch.no_grad():
             total = 0.0
             for i in range(0, len(y), 65536):
-                total += ((torch.sigmoid(net(o[i:i + 65536], t[i:i + 65536])) - y[i:i + 65536]) ** 2).sum().item()
+                j = slice(i, i + 65536)
+                total += ((torch.sigmoid(net(o[j], t[j], k[j])) - y[j]) ** 2).sum().item()
             return total / len(y)
 
     best, best_state, log = float('inf'), None, []
@@ -239,12 +274,12 @@ def main():
         train_total = 0.0
         for i in range(0, cut, args.batch):
             idx = order[i:i + args.batch]
-            loss = ((torch.sigmoid(net(t_ours[idx], t_theirs[idx])) - t_target[idx]) ** 2).mean()
+            loss = ((torch.sigmoid(net(t_ours[idx], t_theirs[idx], t_bucket[idx])) - t_target[idx]) ** 2).mean()
             opt.zero_grad()
             loss.backward()
             opt.step()
             train_total += loss.item() * len(idx)
-        val = error(v_ours, v_theirs, v_target)
+        val = error(v_ours, v_theirs, v_bucket, v_target)
         mark = ''
         if val < best:
             best, mark = val, '  (best)'
@@ -257,8 +292,8 @@ def main():
     q = quantise(net, scale)
     with torch.no_grad():
         k = min(10_000, n - cut)
-        float_cp = net(v_ours[:k], v_theirs[:k]).double().cpu().numpy() * scale
-    int_cp = integer_eval(q, ours[cut:cut + k], theirs[cut:cut + k])
+        float_cp = net(v_ours[:k], v_theirs[:k], v_bucket[:k]).double().cpu().numpy() * scale
+    int_cp = integer_eval(q, ours[cut:cut + k], theirs[cut:cut + k], bucket[cut:cut + k])
     rounding = float(np.abs(float_cp - int_cp).mean())
     print(f'quantised: qa {q["qa"]}, qb {q["qb"]}; mean difference from the float network {rounding:.2f} cp')
 
@@ -271,7 +306,7 @@ def main():
             f.write(f'{to_fen(pieces[cut + j], stm[cut + j])} | {int(int_cp[j])}\n')
     with open(args.out + '.txt', 'w') as f:
         f.write('SoberChess NNUE, trained from random weights by trainer/train.py (GPU).\n'
-                f'data: {args.data} ({n} positions)\nhidden: {args.hidden}\nepochs: {args.epochs} '
+                f'data: {args.data} ({n} positions)\nhidden: {args.hidden}\nbuckets: {args.buckets}\nepochs: {args.epochs} '
                 f'(kept the best by validation error: {best:.6f})\nbatch: {args.batch}\n'
                 f'learning rate: {args.lr}\nresult weight: {args.result_weight}\nseed: {args.seed}\n'
                 f'scale: {scale:.1f}\nqa: {q["qa"]}, qb: {q["qb"]}\n'
