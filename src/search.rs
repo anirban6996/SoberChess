@@ -127,13 +127,20 @@ const ASPIRATION_MIN_DEPTH: i32 = 4;
 /// best-scoring quiet moves) always get the full depth.
 /// origin: guess. To be tuned by SPRT.
 const LMR_FULL_DEPTH_MOVES: usize = 3;
-/// How many plies shallower a late move is searched at first.
-/// origin: guess — the smallest reduction. To be tuned by SPRT.
-const LMR_REDUCTION: i32 = 1;
-/// Only reduce when the reduced search still has a ply of its own left:
-/// `depth - 1 - LMR_REDUCTION >= 1`.
-/// origin: derived — from LMR_REDUCTION.
-const LMR_MIN_DEPTH: i32 = LMR_REDUCTION + 2;
+/// How many plies shallower a late move is searched at first: at least 1, and
+/// `ln(depth) × ln(move number) / LMR_DIVISOR`. The logarithms make it grow
+/// with both, but ever more slowly: the 40th move isn't twice as hopeless as
+/// the 20th.
+/// origin: algorithm (the log × log shape is a widely used one); guess (the
+/// divisor, which gives 2 plies at depth 6, move 10). To be tuned by SPRT.
+const LMR_DIVISOR: f64 = 2.0;
+/// Depths and move numbers from here on share the table's last entry.
+/// origin: guess — logarithms barely grow past it.
+const LMR_TABLE_SIZE: usize = 64;
+/// Only reduce when the reduced search still has a ply of its own left, even
+/// with the smallest reduction: `depth - 1 - 1 >= 1`.
+/// origin: derived.
+const LMR_MIN_DEPTH: i32 = 3;
 
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
@@ -166,6 +173,8 @@ pub struct Searcher {
     /// The same, but for a quiet move as a reply to the move before it:
     /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
     reply_history: Vec<[i16; REPLIES]>,
+    /// Late move reductions, `[depth][move number]` (see LMR_DIVISOR).
+    reductions: Box<[[u8; LMR_TABLE_SIZE]; LMR_TABLE_SIZE]>,
     /// `played[ply]`: the move made at `ply` on the current line, as a row of
     /// `reply_history`. `None` for a null move, which has no piece.
     played: [Option<usize>; MAX_PLY],
@@ -220,6 +229,7 @@ impl Searcher {
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
             reply_history: vec![[0; REPLIES]; PREVIOUS_MOVES],
+            reductions: Box::new(reduction_table()),
             played: [None; MAX_PLY],
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
             path: Vec::new(),
@@ -675,13 +685,12 @@ impl Searcher {
                     && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
-                    probe = -self.negamax(
-                        board,
-                        depth - 1 - LMR_REDUCTION,
-                        -alpha - 1,
-                        -alpha,
-                        ply + 1,
-                    );
+                    let row = (depth as usize).min(LMR_TABLE_SIZE - 1);
+                    let column = legal_moves.min(LMR_TABLE_SIZE - 1);
+                    // Leave the reduced search a ply of its own.
+                    let reduction = (self.reductions[row][column] as i32).min(depth - 2);
+                    probe =
+                        -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1);
                 }
                 // Zero-window search: just prove the move is no better than
                 // alpha. Skipped if the reduced search already did.
@@ -932,6 +941,15 @@ impl Searcher {
     }
 }
 
+fn reduction_table() -> [[u8; LMR_TABLE_SIZE]; LMR_TABLE_SIZE] {
+    std::array::from_fn(|depth| {
+        std::array::from_fn(|number| {
+            let logs = (depth.max(1) as f64).ln() * (number.max(1) as f64).ln();
+            (logs / LMR_DIVISOR).max(1.0) as u8
+        })
+    })
+}
+
 /// The row of `reply_history` for `m`, given the squares before it was played.
 fn previous_move_index(squares: &[Option<Piece>; 64], m: Move) -> Option<usize> {
     let piece = squares[m.from()]?;
@@ -1128,6 +1146,19 @@ mod tests {
         let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
         assert_eq!(best.unwrap().to_string(), "a1a8");
         assert_eq!(depths, [1]);
+    }
+
+    #[test]
+    fn later_and_deeper_moves_are_reduced_more() {
+        let table = reduction_table();
+        assert_eq!(table[LMR_MIN_DEPTH as usize][LMR_FULL_DEPTH_MOVES + 1], 1);
+        assert_eq!(table[6][10], 2);
+        for depth in 1..LMR_TABLE_SIZE {
+            for number in 1..LMR_TABLE_SIZE {
+                assert!(table[depth][number] >= table[depth - 1][number]);
+                assert!(table[depth][number] >= table[depth][number - 1]);
+            }
+        }
     }
 
     #[test]
