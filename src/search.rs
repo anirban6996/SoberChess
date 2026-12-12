@@ -51,15 +51,17 @@ const ORDER_PIECE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 0];
 /// origin: derived — from ORDER_PIECE_VALUE.
 const SEE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 100_000];
 /// Captures that lose material by SEE are tried after every quiet move.
-/// origin: derived — below any history score (which can't go negative).
+/// origin: derived — below any history score: at worst
+/// -(HISTORY_LIMIT + REPLY_HISTORY_LIMIT) = -78,000, while a losing capture
+/// gets at most -100,000 + 10 × 950.
 const ORDER_LOSING_CAPTURE: i32 = -100_000;
 
-/// History scores are halved once any of them grows past this, keeping them
-/// below the killer-move priority.
+/// History scores approach this (or minus this) and never pass it (see
+/// `nudge`), keeping them below the killer-move priority.
 /// origin: derived — must stay below ORDER_KILLERS (79,000).
 const HISTORY_LIMIT: i32 = 50_000;
 
-/// Reply-history scores approach this and never pass it (see `raise`).
+/// Reply-history scores approach this and never pass it (see `nudge`).
 /// origin: derived — added to a history score (at most HISTORY_LIMIT), the sum
 /// must stay below ORDER_KILLERS (79,000), and it must fit in an `i16`.
 const REPLY_HISTORY_LIMIT: i32 = 28_000;
@@ -70,6 +72,10 @@ const PREVIOUS_MOVES: usize = 12 * 64;
 /// previous move's, so it needs no index of its own.
 /// origin: derived — 6 pieces × 64 squares.
 const REPLIES: usize = 6 * 64;
+/// When a quiet move causes a cutoff, at most this many quiet moves tried
+/// before it are marked down.
+/// origin: guess — cutoffs this late are rare, and it keeps the list small.
+const MAX_FAILED_QUIETS: usize = 32;
 
 /// How often (in nodes) to check the clock and the stop flag.
 /// origin: guess — a common choice; a power of two so the check is a mask.
@@ -168,7 +174,8 @@ pub struct Searcher {
     /// `null_moves[ply]`: the move made at `ply` on the current line is a null
     /// move. Stops two null moves in a row.
     null_moves: [bool; MAX_PLY],
-    /// Cutoff counts for quiet moves, indexed `[from][to]`.
+    /// How well quiet moves have done, indexed `[from][to]`: up for causing a
+    /// cutoff, down for being tried before the move that did.
     history: Box<[[i32; 64]; 64]>,
     /// The same, but for a quiet move as a reply to the move before it:
     /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
@@ -614,6 +621,9 @@ impl Searcher {
         let mut best_move = None;
         let mut legal_moves = 0;
         let mut quiets_tried = 0;
+        // The quiet moves searched so far, for `record_quiet_cutoff`.
+        let mut failed_quiets = [Move::new(0, 0, MoveFlag::Quiet); MAX_FAILED_QUIETS];
+        let mut failed = 0;
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
@@ -719,9 +729,13 @@ impl Searcher {
             }
             if score >= beta {
                 if quiet {
-                    self.record_quiet_cutoff(board, m, depth, ply);
+                    self.record_quiet_cutoff(board, m, &failed_quiets[..failed], depth, ply);
                 }
                 break;
+            }
+            if quiet && failed < MAX_FAILED_QUIETS {
+                failed_quiets[failed] = m;
+                failed += 1;
             }
         }
 
@@ -909,21 +923,33 @@ impl Searcher {
         Some((row, piece.kind.index() * 64 + m.to()))
     }
 
-    /// Rewards a quiet move that caused a beta cutoff. `board` is the position
-    /// before the move.
-    fn record_quiet_cutoff(&mut self, board: &Board, m: Move, depth: i32, ply: usize) {
-        if let Some((row, column)) = self.reply_slot(board, m, ply) {
-            raise(&mut self.reply_history[row][column], depth * depth);
-        }
+    /// Rewards a quiet move that caused a beta cutoff, and marks down the ones
+    /// tried before it without success. `board` is the position before the move.
+    fn record_quiet_cutoff(
+        &mut self,
+        board: &Board,
+        m: Move,
+        failed: &[Move],
+        depth: i32,
+        ply: usize,
+    ) {
         let killers = &mut self.killers[ply];
         if killers[0] != Some(m) {
             killers[1] = killers[0];
             killers[0] = Some(m);
         }
-        let entry = &mut self.history[m.from()][m.to()];
-        *entry += depth * depth;
-        if *entry > HISTORY_LIMIT {
-            self.age_history();
+        self.adjust_history(board, m, depth * depth, ply);
+        for &other in failed {
+            self.adjust_history(board, other, -depth * depth, ply);
+        }
+    }
+
+    fn adjust_history(&mut self, board: &Board, m: Move, bonus: i32, ply: usize) {
+        let general = &mut self.history[m.from()][m.to()];
+        *general = nudge(*general, bonus, HISTORY_LIMIT);
+        if let Some((row, column)) = self.reply_slot(board, m, ply) {
+            let reply = &mut self.reply_history[row][column];
+            *reply = nudge(*reply as i32, bonus, REPLY_HISTORY_LIMIT) as i16;
         }
     }
 
@@ -956,14 +982,13 @@ fn previous_move_index(squares: &[Option<Piece>; 64], m: Move) -> Option<usize> 
     Some((piece.color.index() * 6 + piece.kind.index()) * 64 + m.to())
 }
 
-/// Adds `bonus` to a reply-history score, scaled down by how close the score
-/// already is to the limit. It can then never pass the limit, so the big table
-/// doesn't have to be halved in the middle of a search.
+/// Moves a history score up or down by `bonus`, less the closer it already is
+/// to the limit on that side. It can then never pass the limit, so the tables
+/// don't have to be halved in the middle of a search.
 /// origin: algorithm — exponential approach to a limit.
-fn raise(score: &mut i16, bonus: i32) {
-    let bonus = bonus.min(REPLY_HISTORY_LIMIT);
-    let old = *score as i32;
-    *score = (old + bonus - old * bonus / REPLY_HISTORY_LIMIT) as i16;
+fn nudge(score: i32, bonus: i32, limit: i32) -> i32 {
+    let bonus = bonus.clamp(-limit, limit);
+    score + bonus - score * bonus.abs() / limit
 }
 
 /// Moves the highest-scored remaining move to `index` (lazy selection sort: a
@@ -1162,18 +1187,23 @@ mod tests {
     }
 
     #[test]
-    fn reply_history_approaches_its_limit_and_never_passes_it() {
-        let mut score = 0;
-        raise(&mut score, 9);
-        assert_eq!(score, 9);
-        for bonus in [1, 100, 128 * 128, i16::MAX as i32].repeat(1000) {
-            let before = score;
-            raise(&mut score, bonus);
-            assert!(score >= before && score as i32 <= REPLY_HISTORY_LIMIT);
+    fn history_approaches_its_limits_and_never_passes_them() {
+        for limit in [HISTORY_LIMIT, REPLY_HISTORY_LIMIT] {
+            assert_eq!(nudge(0, 9, limit), 9);
+            for sign in [1, -1] {
+                let mut score = -sign * limit;
+                for bonus in [1, 100, 128 * 128, i16::MAX as i32].repeat(1000) {
+                    let next = nudge(score, sign * bonus, limit);
+                    assert!((next - score) * sign >= 0 && next.abs() <= limit);
+                    score = next;
+                }
+                assert_eq!(score, sign * limit);
+            }
         }
-        assert_eq!(score as i32, REPLY_HISTORY_LIMIT);
-        // Quiet moves must stay below the killer moves.
+        // Quiet moves must stay between the killers and the losing captures.
         const { assert!(HISTORY_LIMIT + REPLY_HISTORY_LIMIT < ORDER_KILLERS[1]) };
+        const { assert!(ORDER_LOSING_CAPTURE + 9_500 < -HISTORY_LIMIT - REPLY_HISTORY_LIMIT) };
+        const { assert!(REPLY_HISTORY_LIMIT <= i16::MAX as i32) };
     }
 
     #[test]
@@ -1191,8 +1221,11 @@ mod tests {
         board.make(e4);
         let knight = find(&board, "g8f6");
         searcher.played[0] = after_e4;
-        searcher.record_quiet_cutoff(&board, knight, 5, 1);
+        let pawn = find(&board, "a7a6");
+        searcher.record_quiet_cutoff(&board, knight, &[pawn], 5, 1);
         searcher.killers[1] = [None; 2];
+        // The move tried before it goes down by as much.
+        assert_eq!(searcher.order_score(&board, pawn, None, 1), -50);
 
         // Both tables count after 1. e4, only the general one otherwise.
         assert_eq!(searcher.order_score(&board, knight, None, 1), 50);
