@@ -67,7 +67,7 @@ Add `target/release/sober-chess` as a UCI engine in
 | `setoption name Clear Hash` | Empty the transposition table (what earlier searches found) without starting a new game |
 | `setoption name Move Overhead value <ms>` | Time kept in reserve on every move for GUI or network delay, 0–5000 ms (default 30). Raise it if the engine ever loses on time |
 | `setoption name UCI_LimitStrength value true` + `setoption name UCI_Elo value <elo>` | Ask for a rating instead of a level; overrides Skill Level while on |
-| `setoption name EvalFile value <path>` | Evaluate with a neural network (NNUE) file made by `trainer/train.py` instead of the hand-written evaluation. Empty (default) = hand-written. Experimental: not yet tested for strength |
+| `setoption name EvalFile value <path>` | The neural network (NNUE) file to evaluate with, made by `trainer/train.py`. Default `sober.nnue`, looked for in the working folder, then next to the engine; release archives include it (net v2.0, CC0: [docs/NNUE-V2.0.md](docs/NNUE-V2.0.md)). Empty, or no such file: the hand-written evaluation, about 300 Elo weaker |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
 | `go movetime <ms>`, `go depth <n>`, `go nodes <n>`, `go infinite` | |
