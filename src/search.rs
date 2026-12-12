@@ -721,6 +721,11 @@ impl Searcher {
         } else {
             Bound::Upper
         };
+        // With `go searchmoves` the root's result covers only the listed moves,
+        // so a later search mustn't take it for the position's real score.
+        if is_root && !self.root_filter.is_empty() {
+            return best_score;
+        }
         self.tt.store(
             board.hash,
             depth,
@@ -1103,6 +1108,8 @@ mod tests {
         };
         let best = searcher.search(&board, &[], &limits, |_| {}).unwrap();
         assert!(["g1f1", "g1h1"].contains(&best.to_string().as_str()));
+        // That result isn't the position's: the table must not keep it.
+        assert!(searcher.tt.probe(board.hash).is_none());
         // A list with no legal move is ignored.
         let limits = Limits {
             depth: Some(3),
