@@ -27,7 +27,7 @@ use crate::piece::Piece;
 use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
-use crate::tt::{Bound, TranspositionTable};
+use crate::tt::{Bound, Entry, TranspositionTable};
 
 // ---------------------------------------------------------------------------
 // Tuning parameters
@@ -543,14 +543,8 @@ impl Searcher {
 
         let tt_entry = self.tt.probe(board.hash);
         let tt_move = tt_entry.and_then(|e| e.best_move);
-        if let Some(entry) = tt_entry.filter(|e| !is_root && e.depth >= depth) {
-            let score = score_from_tt(entry.score, ply);
-            let usable = match entry.bound {
-                Bound::Exact => true,
-                Bound::Lower => score >= beta,
-                Bound::Upper => score <= alpha,
-            };
-            if usable {
+        if let Some(entry) = tt_entry.filter(|_| !is_root) {
+            if let Some(score) = usable_score(&entry, depth, alpha, beta, ply) {
                 return score;
             }
         }
@@ -748,18 +742,11 @@ impl Searcher {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
-        let bound = if best_score >= beta {
-            Bound::Lower
-        } else if best_score > original_alpha {
-            Bound::Exact
-        } else {
-            Bound::Upper
-        };
         self.tt.store(
             board.hash,
             depth,
             score_to_tt(best_score, ply),
-            bound,
+            bound_of(best_score, original_alpha, beta),
             best_move,
         );
         best_score
@@ -780,6 +767,16 @@ impl Searcher {
             return self.evaluate(board, ply);
         }
 
+        // The result of any earlier search of this position will do: it looked
+        // at least as far as this one would.
+        let tt_entry = self.tt.probe(board.hash);
+        let tt_move = tt_entry.and_then(|e| e.best_move);
+        if let Some(score) = tt_entry.and_then(|e| usable_score(&e, 0, alpha, beta, ply)) {
+            return score;
+        }
+
+        let original_alpha = alpha;
+        let mut best_move = None;
         let in_check = in_check(board, board.side);
         let mut best_score = if in_check {
             -MATE + ply as i32
@@ -799,7 +796,7 @@ impl Searcher {
         }
         let mut scores = [0; MAX_MOVES];
         for (score, &m) in scores.iter_mut().zip(moves.iter()) {
-            *score = self.order_score(board, m, None, ply);
+            *score = self.order_score(board, m, tt_move, ply);
         }
 
         for i in 0..moves.len() {
@@ -833,6 +830,7 @@ impl Searcher {
             }
             if score > best_score {
                 best_score = score;
+                best_move = Some(moves[i]);
             }
             if score > alpha {
                 alpha = score;
@@ -841,6 +839,12 @@ impl Searcher {
                 break;
             }
         }
+        self.tt.store_shallow(
+            board.hash,
+            score_to_tt(best_score, ply),
+            bound_of(best_score, original_alpha, beta),
+            best_move,
+        );
         best_score
     }
 
@@ -1018,6 +1022,29 @@ fn has_pieces(board: &Board, side: Color) -> bool {
     ]
     .iter()
     .any(|&kind| p[kind.index()] != 0)
+}
+
+/// The score in `entry`, if its search was deep enough and it settles a node
+/// with this window without searching.
+fn usable_score(entry: &Entry, depth: i32, alpha: i32, beta: i32, ply: usize) -> Option<i32> {
+    let score = score_from_tt(entry.score, ply);
+    let settles = match entry.bound {
+        Bound::Exact => true,
+        Bound::Lower => score >= beta,
+        Bound::Upper => score <= alpha,
+    };
+    (entry.depth >= depth && settles).then_some(score)
+}
+
+/// What a finished search of the window `alpha..beta` says about the real score.
+fn bound_of(score: i32, alpha: i32, beta: i32) -> Bound {
+    if score >= beta {
+        Bound::Lower
+    } else if score > alpha {
+        Bound::Exact
+    } else {
+        Bound::Upper
+    }
 }
 
 /// Mate scores are stored relative to the node (not the root), so they stay

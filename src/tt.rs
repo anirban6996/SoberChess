@@ -104,6 +104,16 @@ impl TranspositionTable {
         slot.check.store(key ^ data, Ordering::Relaxed);
     }
 
+    /// Stores a quiescence result (depth 0), unless the slot holds a real
+    /// search. Those are worth far more and quiescence nodes are the most
+    /// common kind, so they would soon push everything else out.
+    pub fn store_shallow(&self, key: u64, score: i32, bound: Bound, best_move: Option<Move>) {
+        let data = self.slot(key).data.load(Ordering::Relaxed);
+        if data & OCCUPIED == 0 || unpack(key, data).depth <= 0 {
+            self.store(key, 0, score, bound, best_move);
+        }
+    }
+
     pub fn clear(&self) {
         for slot in self.slots.iter() {
             slot.data.store(0, Ordering::Relaxed);
@@ -237,6 +247,18 @@ mod tests {
         assert!(tt.probe(42 | 1 << 60).is_none());
         tt.clear();
         assert!(tt.probe(42).is_none());
+    }
+
+    #[test]
+    fn shallow_results_never_replace_deeper_ones() {
+        let tt = TranspositionTable::new(1);
+        let same_slot = 42 | 1 << 60;
+        tt.store_shallow(42, 10, Bound::Exact, None);
+        tt.store_shallow(same_slot, 20, Bound::Exact, None);
+        assert_eq!(tt.probe(same_slot).map(|e| e.score), Some(20));
+        tt.store(42, 1, 30, Bound::Exact, None);
+        tt.store_shallow(same_slot, 40, Bound::Exact, None);
+        assert_eq!(tt.probe(42).map(|e| e.score), Some(30));
     }
 
     #[test]
