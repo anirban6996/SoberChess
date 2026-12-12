@@ -88,13 +88,18 @@ const CHECK_INTERVAL: u64 = 2048;
 // origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
 // real evaluation, with room below MATE for MAX_PLY mate distances.
 /// Null-move pruning: how many plies shallower the search after a null move
-/// is than a normal reply would be.
+/// is than a normal reply would be, near the leaves.
 /// origin: copied — R = 2, the reduction Donninger recommended ("Null Move and
 /// Deep Search", ICCA Journal, 1993). To be tuned by SPRT.
 const NULL_MOVE_REDUCTION: i32 = 2;
+/// One more ply for every this many plies of depth: the deeper the search, the
+/// more a free move that still doesn't help the opponent says.
+/// origin: guess. To be tuned by SPRT.
+const NULL_MOVE_DEPTH_DIVISOR: i32 = 4;
 /// Only try a null move when the reduced search still reaches depth 0 or more
 /// (`depth - 1 - R >= 0`); below that it would only be a quiescence search.
-/// origin: derived — from NULL_MOVE_REDUCTION.
+/// origin: derived — from NULL_MOVE_REDUCTION. (Deeper, the extra reduction
+/// grows more slowly than the depth, so it stays at 0 or more.)
 const NULL_MOVE_MIN_DEPTH: i32 = NULL_MOVE_REDUCTION + 1;
 
 /// Reverse futility pruning: at depth `d`, a node whose static evaluation is
@@ -593,7 +598,7 @@ impl Searcher {
             self.played[ply] = None;
             let score = -self.negamax(
                 board,
-                depth - 1 - NULL_MOVE_REDUCTION,
+                depth - 1 - NULL_MOVE_REDUCTION - depth / NULL_MOVE_DEPTH_DIVISOR,
                 -beta,
                 -beta + 1,
                 ply + 1,
