@@ -121,3 +121,24 @@ gh release download data-nnue-v1.1 -R anirban6996/SoberChess
 sha256sum -c data-nnue-v1.1.sha256
 gunzip v1.1-data.bin.gz
 ```
+
+### `data-nnue-v2.0`
+
+The data net v2.0 was trained on, from one run of one build. To be published
+with engine v0.2.0, after net v2.0's tests. Write-up:
+[docs/NNUE-V2.0.md](NNUE-V2.0.md).
+
+| | |
+|---|---|
+| Positions | **26,404,984 unique** (28,790,547 lines; 2,385,563 repeats dropped) |
+| Generator | master `0accfa5` playing with net v1.1 (`308d6f9a…`), 5,000 nodes a move, balanced openings |
+| Command | `sober-chess datagen 300000 selfplay-nnue-300k.txt threads=16 seed=4000001 evalfile=net-v1.1.nnue` |
+| Generated | 2026-12-11 10:52–15:28 UTC, main test VM (16 threads) |
+| Raw file | `selfplay-nnue-300k.txt.gz` (348 MB), with its `.notes` file |
+| SHA-256 (raw) | `4449bb405967fad40ec54f483f74d4ff7607239361e8ac1fd9e79db93d4d5739` |
+| SHA-256 (raw, gzip) | `d83f31b596015c578e6727608d97ef2005b7be1f0bb7ef39284e266e0510de04` |
+| Packed file | `v2.0-data.bin.gz` (231 MB; 1.8 GB unpacked), `trainer/prep_data.py` |
+| SHA-256 (packed) | `859f810b18c24e900b796ed6c9da32fa1c0bd9d7fbd61d10237762b3ff930a3d` |
+| SHA-256 (packed, gzip) | `1b5f51b2ff397418e204d1f5128179d9457b6581e0d4ded87217e26ea9745cfb` |
+| Network v2.0 | `0ccf1dfcfe727329ed399865d66734942124eea9ef672e92ff3dd0d025708846` (run name `h128-rw25`) |
+| Also trained | v1.2 `4345c9ad1b867c712557a5c2004caeff0ad33f15c9ef9cbe3a7734a4f13d221b`; `h256` `8ccf9b71b87bc0f72f5c33d8b4d7cb213ee9a133f7a3a166ac28ec162613aae0` |

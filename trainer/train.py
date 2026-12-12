@@ -1,7 +1,7 @@
 """Train a SoberChess NNUE on a GPU, from random weights.
 
     python3 train.py data.bin [--out sober.nnue] [--hidden 128] [--epochs 30]
-                    [--batch 16384] [--lr 0.001] [--result-weight 0.5] [--seed 1]
+                    [--batch 16384] [--lr 0.001] [--result-weight 0.25] [--seed 1]
 
 The GPU twin of `sober-chess nnue-train` (src/nnue_train.rs): the same network,
 starting weights, scale fit, target, loss, optimiser and conversion to integers,
@@ -194,7 +194,9 @@ def main():
     p.add_argument('--epochs', type=int, default=30)
     p.add_argument('--batch', type=int, default=16384)
     p.add_argument('--lr', type=float, default=0.001)
-    p.add_argument('--result-weight', type=float, default=0.5)
+    # Share of each target that is the game result; the rest is the search score.
+    # origin: measured — 0.25 beat 0.5 by about 100 Elo on the v2.0 data (docs/NNUE-V2.0.md).
+    p.add_argument('--result-weight', type=float, default=0.25)
     p.add_argument('--seed', type=int, default=1)
     args = p.parse_args()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'

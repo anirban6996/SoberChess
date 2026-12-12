@@ -151,7 +151,10 @@ impl Engine {
                         let hidden = net.hidden;
                         send(
                             &self.out,
-                            format!("info string NNUE loaded: {p}, {hidden} hidden"),
+                            format!(
+                                "info string NNUE loaded: {p}, {hidden} hidden, {}",
+                                net.simd().name()
+                            ),
                         );
                         Some(Arc::new(net))
                     }
