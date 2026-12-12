@@ -12,7 +12,7 @@ The data card is in [DATA.md](DATA.md).
 
 **Status (2026-12-12):** trained, the engine evaluates exactly as the trainer
 does (200/200 positions), and **+207.2 ± 30.5 Elo stronger than net v1.1**
-(SPRT passed at 8+0.08, 406 games). The 40+0.4 confirmation is running.
+(SPRT passed at 8+0.08, 406 games) and **+211.2 ± 30.8 at 40+0.4** (398 games).
 
 ## The method
 
@@ -87,12 +87,14 @@ Quick matches on the laptop: each net against net v1.1, same engine (master
 | v1.2 (`h128`) | +130.9 ± 36.0 | 165 / 57 / 78 |
 | `h256` | not played (the laptop ran at 93–99 °C; v2.0 had already won clearly) | |
 
-SPRT for v2.0 on the main VM, same engine for both sides, only the net differs:
+SPRT for v2.0 on the main VM (16 games at a time at 8+0.08, 8 at 40+0.4), same
+engine for both sides (master `40d0a72`), only the net differs, gain bounds
+[0, 5], our usual adjudication:
 
 | Test | TC | Games | Elo | Pentanomial | LLR | Verdict |
 |---|---|---|---|---|---|---|
 | STC | 8+0.08 | 406 (W 258, L 41, D 107) | **+207.2 ± 30.5** | 1, 8, 47, 67, 80 | 2.95 | **passed** |
-| LTC | 40+0.4 | running | | | | |
+| LTC | 40+0.4 | 398 (W 256, L 40, D 102) | **+211.2 ± 30.8** | 0, 9, 45, 65, 80 | 2.95 | **passed** |
 
 Speed: v2.0 searches as fast as v1.1 (same size; 436k vs 432k positions a
 second on the laptop before SIMD).
