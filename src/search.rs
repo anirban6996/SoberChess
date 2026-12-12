@@ -185,6 +185,9 @@ pub struct Searcher {
     /// The same, but for a quiet move as a reply to the move before it:
     /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
     reply_history: Vec<[i16; REPLIES]>,
+    /// `static_evals[ply]`: the static evaluation at `ply` on the current line,
+    /// `None` when in check there.
+    static_evals: [Option<i32>; MAX_PLY],
     /// Late move reductions, `[depth][move number]` (see LMR_DIVISOR).
     reductions: Box<[[u8; LMR_TABLE_SIZE]; LMR_TABLE_SIZE]>,
     /// `played[ply]`: the move made at `ply` on the current line, as a row of
@@ -241,6 +244,7 @@ impl Searcher {
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
             reply_history: vec![[0; REPLIES]; PREVIOUS_MOVES],
+            static_evals: [None; MAX_PLY],
             reductions: Box::new(reduction_table()),
             played: [None; MAX_PLY],
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
@@ -559,14 +563,22 @@ impl Searcher {
         } else {
             self.evaluate(board, ply)
         };
+        self.static_evals[ply] = (!in_check).then_some(static_eval);
+        // Whether our position got better since our last move. If so, a score
+        // above beta is easier to believe; if not, late moves are less likely
+        // to save us.
+        let improving = !in_check
+            && ply >= 2
+            && self.static_evals[ply - 2].is_some_and(|before| static_eval > before);
 
         // Reverse futility pruning: near the leaves, if we're so far above beta
         // that even losing a margin per remaining ply keeps us there, stop.
+        // One margin less when improving.
         if zero_window
             && !in_check
             && depth <= RFP_MAX_DEPTH
             && beta.abs() < MATE_BOUND
-            && static_eval - RFP_MARGIN * depth >= beta
+            && static_eval - RFP_MARGIN * (depth - i32::from(improving)) >= beta
         {
             return static_eval;
         }
@@ -644,13 +656,15 @@ impl Searcher {
 
             // Late move pruning: near the leaves, once enough quiet moves have
             // been tried, the rest (ordered last for a reason) are skipped.
+            // Half as many when not improving.
             if zero_window
                 && !in_check
                 && quiet
                 && !checks
                 && depth <= LMP_MAX_DEPTH
                 && best_score > -MATE_BOUND
-                && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
+                && quiets_tried
+                    >= LMP_QUIETS_PER_DEPTH * depth as usize / if improving { 1 } else { 2 }
             {
                 board.unmake(m, undo);
                 continue;
@@ -697,7 +711,8 @@ impl Searcher {
                     let row = (depth as usize).min(LMR_TABLE_SIZE - 1);
                     let column = legal_moves.min(LMR_TABLE_SIZE - 1);
                     // Leave the reduced search a ply of its own.
-                    let reduction = (self.reductions[row][column] as i32).min(depth - 2);
+                    let reduction = (self.reductions[row][column] as i32 + i32::from(!improving))
+                        .min(depth - 2);
                     probe =
                         -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1);
                 }
