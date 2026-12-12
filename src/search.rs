@@ -619,7 +619,6 @@ impl Searcher {
                 board.unmake(m, undo);
                 continue;
             }
-            self.update_accumulators(&parent_squares, board, ply);
             legal_moves += 1;
             // Whether the move gives check: the side now to move is in check.
             let checks = crate::movegen::in_check(board, board.side);
@@ -657,6 +656,9 @@ impl Searcher {
                 continue;
             }
 
+            // Only now that the move is really searched: the pruned ones above
+            // never need their evaluation.
+            self.update_accumulators(&parent_squares, board, ply);
             self.path.push(parent_hash);
             self.played[ply] = previous_move_index(&parent_squares, m);
             let score = if legal_moves == 1 {
