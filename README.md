@@ -92,7 +92,9 @@ Add `target/release/sober-chess` as a UCI engine in
 | --- | --- |
 | `src/board.rs` | 64-square board (`0` = a8, `63` = h1), FEN in/out, `make_move`, incremental Zobrist hash |
 | `src/movegen.rs` | Pseudo-legal move generation, attack detection, perft |
-| `src/eval.rs` | Static evaluation; **all eval tuning numbers live at the top** |
+| `src/eval.rs` | Static evaluation: which features a position has |
+| `src/weights.rs` | What each feature is worth: **all eval tuning numbers**, learned by `tune` |
+| `src/tune.rs` | `tune` command: learns the weights from our own games |
 | `src/search.rs` | Iterative deepening, PVS, quiescence, move ordering; **search tuning numbers at the top** |
 | `src/time.rs` | `go` parsing and time allocation; **time tuning numbers at the top** |
 | `src/tt.rs` | Transposition table |
@@ -111,17 +113,22 @@ that:
 
 **Evaluation** (tapered between middlegame and endgame by remaining material):
 - material and piece-square tables;
-- bishop pair;
-- passed, doubled and isolated pawns;
-- rooks on open and semi-open files;
+- mobility: how many useful squares each piece reaches;
+- pawns: doubled, isolated, backward, defended and side by side; passed pawns
+  by rank, whether they can advance, and how far both kings are;
+- king safety: how many pieces aim at the king and how often, safe checks,
+  the pawns sheltering it and the enemy pawns coming at it;
+- threats: attacks on bigger pieces, and pieces that hang;
+- the bishop pair, bishops blocked by their own pawns, outposts, rooks on
+  open and semi-open files, and having the move;
 - a mop-up term so it can actually checkmate with KQ/KR vs K.
 
 ## Tuning
 
 Each tunable module starts with a `Tuning parameters` block of named constants:
 
-- `eval.rs`: piece values, every piece-square table (laid out as you see the
-  board from White's side), and the pawn, rook and bishop-pair bonuses.
+- `weights.rs`: the value of every evaluation term. Don't edit it by hand:
+  `sober-chess tune` writes it (see [docs/TOOLS.md](docs/TOOLS.md)).
 - `search.rs`: move-ordering priorities and history limits.
 - `time.rs`: how much of the clock to spend per move.
 
@@ -187,7 +194,6 @@ of strength gained per effort:
 - aspiration windows;
 - a better transposition-table replacement scheme;
 - static exchange evaluation for capture ordering and pruning;
-- king safety and mobility in the eval;
 - make/unmake instead of copying the board for every move, and magic
   bitboards for sliders (raw speed; currently around 1.2M nodes/s).
 

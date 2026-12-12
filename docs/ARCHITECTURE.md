@@ -15,7 +15,9 @@ this way. For a guided path through the code, start with
 | `search.rs` | 716 | Iterative deepening, PVS, quiescence, move ordering | `movegen`, `eval`, `tt`, `time`, `strength` |
 | `strength.rs` | 149 | Skill levels: node caps and evaluation noise | nothing |
 | `tt.rs` | 87 | Transposition table | `moves` |
-| `eval.rs` | 439 | Static evaluation and its tuning tables | `board` |
+| `eval.rs` | 713 | Static evaluation: which features a position has | `board`, `bitboard` |
+| `weights.rs` | 136 | What each feature is worth, written by `tune.rs` | nothing |
+| `tune.rs` | 581 | Texel tuning: learns the weights from our own games | `eval`, `board` |
 | `movegen.rs` | 389 | Move generation, attack detection, legality, perft | `board`, `bitboard` |
 | `board.rs` | 412 | Board state, FEN, `make_move`, hashing | `piece`, `moves`, `zobrist`, `bitboard` |
 | `bitboard.rs` | 254 | Square sets as `u64`, attack tables built at compile time | `piece` (tests only) |
@@ -171,18 +173,27 @@ score = (mg × phase + eg × (24 − phase)) / 24
 ```
 
 The terms are:
-- material;
-- piece-square tables;
-- doubled, isolated and passed pawns;
-- rooks on open and semi-open files;
-- the bishop pair;
+- material and piece-square tables;
+- mobility: how many useful squares each piece reaches;
+- pawns: doubled, isolated, backward, defended and side by side; passed pawns
+  by rank, whether they can advance, and how far both kings are;
+- king safety: how many pieces aim at the king and how often, safe checks,
+  the pawns sheltering it and the enemy pawns coming at it;
+- threats: attacks on bigger pieces, and pieces that hang;
+- the bishop pair, bishops blocked by their own pawns, outposts, rooks on
+  open and semi-open files, and having the move;
 - in pawnless endings, a *mop-up* bonus that drives the losing king to the
   edge.
 
-All tuning numbers are constants at the top of the file.
+`evaluate_terms` finds the terms, and their values are one table of weights in
+`src/weights.rs`. That split is what makes the evaluation tunable:
+`sober-chess tune` (`tune.rs`) re-scores millions of positions from our own
+games with any weights, and learns the values that best predict the search
+scores and results. This is *Texel tuning*. The weights start at zero, so
+none of them comes from another engine.
 
 Two invariants are tested:
-- the starting position scores 0;
+- the starting position scores only the bonus for having the move;
 - a position and its colour-mirrored twin score the same for the side to move.
 
 ## Search (`search.rs`)
@@ -317,5 +328,5 @@ These are known, not bugs; each one is a good project:
   which would fit more TT entries into each megabyte.
 - **The TT always replaces.** A depth-preferred or bucketed scheme keeps
   valuable entries longer.
-- **The evaluation is hand-tuned.** It has no king safety or mobility, and
-  its weights have never been tuned automatically.
+- **The evaluation knows nothing about drawish endings**, such as bishops on
+  opposite colours.

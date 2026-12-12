@@ -239,3 +239,31 @@ because the levels are built on top of the full-strength search.
 
   The workflow builds Linux, Windows and macOS binaries and publishes them
   with checksums and those notes. The tag must match the `Cargo.toml` version.
+
+## Tuning the hand-written evaluation
+
+```sh
+sober-chess tune <data-file> <out-file> [epochs=20] [threads=1] [every=1] [result=0.25]
+```
+
+Learns the weights in `src/weights.rs` from `datagen` positions, starting at
+zero. `every=6` uses one position in six (about 2 GB of memory for 4 million
+positions); `result` is the game result's share of the target, the rest being
+the search score. Stop adding epochs when the validation error stops falling.
+
+The current weights came from the `data-nnue-v2.0` data:
+
+```sh
+sober-chess tune selfplay-nnue-300k.txt src/weights.rs epochs=50 every=6
+```
+
+The evaluation's terms and their order are in `layout!` in `src/eval.rs`.
+After adding or removing one, `weights.rs` has the wrong length and won't
+compile. Fill it with zeros, build, tune, and rebuild:
+
+```rust
+pub const WEIGHTS: [Pair; NUM_WEIGHTS] = [[0, 0]; NUM_WEIGHTS];
+```
+
+Like any change to play, new weights need an SPRT. Run it without a network
+(`EvalFile` empty), or the evaluation isn't used at all.
