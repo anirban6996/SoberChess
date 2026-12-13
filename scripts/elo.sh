@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Measure SoberChess's rating by playing it against strength-limited Stockfish
-# (UCI_LimitStrength / UCI_Elo, which Stockfish calibrates at 120s+1s and
-# anchors to CCRL 40/4), and keep a history of results in docs/ELO.md.
+# (UCI_LimitStrength / UCI_Elo, which Stockfish fitted in 2023 to games
+# against Stash versions rated on CCRL Blitz), and keep a history of results
+# in docs/ELO.md. docs/ELO-METHOD.md says how far to trust this scale.
 #
-# The default time control is that calibration TC, 120+1, so ratings are on
-# Stockfish's scale. A shorter TC (e.g. TC=10+0.1) is fine for a quick look,
-# but label it as such: it isn't comparable.
+# The default time control is CCRL Blitz's, 120+1. A shorter TC (e.g.
+# TC=10+0.1) is fine for a quick look, but label it as such: it isn't
+# comparable.
 #
 #   scripts/elo.sh                         play a new run, then report and save it
 #   NOTE="null-move pruning" scripts/elo.sh   same, with a note for the history table
@@ -24,7 +25,7 @@
 #                SoberChess scores 25-75%, around its last rating
 #   ROUNDS       game pairs per level (each pair = one opening, both colours)
 #   TC           time control, fastchess syntax: base+inc in seconds (default
-#                120+1, Stockfish's UCI_Elo calibration TC)
+#                120+1, CCRL Blitz's time control)
 #   CONCURRENCY  games in parallel (default: number of CPUs)
 #   HASH         hash MB for both engines
 #   NOTE         short text for the history table: what changed in this version
