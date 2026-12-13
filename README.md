@@ -71,6 +71,8 @@ Add `target/release/sober-chess` as a UCI engine in
 | `setoption name EvalFile value <path>` | The neural network (NNUE) file to evaluate with, made by `trainer/train.py`. Default `sober.nnue`, looked for in the working folder, then next to the engine; release archives include it (net v2.0, CC0: [docs/NNUE-V2.0.md](docs/NNUE-V2.0.md)). Empty, or no such file: the hand-written evaluation, about 300 Elo weaker |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
+| `go mate <n>` | Look for a mate in at most n moves (searches 2n plies) |
+| `go ... searchmoves <move> <move> ...` | Only consider these moves at the root (with any other limit) |
 | `go movetime <ms>`, `go depth <n>`, `go nodes <n>`, `go infinite` | |
 | `stop` | Search runs on its own thread, so this answers immediately |
 | `go perft <n>` | Move-generator check: node count per first move |

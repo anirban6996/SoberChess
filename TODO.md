@@ -199,4 +199,4 @@ first.
 - [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search
   each root move outside the previous best lines.
 - [x] **`Clear Hash`** button: empties the transposition table without a new game.
-- [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.
+- [x] **`go mate <n>`** and **`go searchmoves <moves>`**.

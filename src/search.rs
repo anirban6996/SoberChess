@@ -155,6 +155,8 @@ pub struct Searcher {
     /// Hashes of every position from the game start up to the current node's
     /// parent, for repetition detection.
     path: Vec<u64>,
+    /// `go searchmoves`: the only root moves to search (empty: all).
+    root_filter: Vec<Move>,
     nodes: u64,
     seldepth: usize,
     /// Set from outside (the UCI thread) to abort the search.
@@ -202,6 +204,7 @@ impl Searcher {
             history: Box::new([[0; 64]; 64]),
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
             path: Vec::new(),
+            root_filter: Vec::new(),
             nodes: 0,
             seldepth: 0,
             stop_signal,
@@ -351,10 +354,27 @@ impl Searcher {
         if let Some(net) = &self.nnue {
             net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
         }
-        let root_moves = legal_moves(board);
+        let mut root_moves = legal_moves(board);
+        // `go searchmoves`: keep only the listed moves. A list with no legal
+        // move in it is ignored, so there's always something to play.
+        self.root_filter.clear();
+        if !limits.searchmoves.is_empty() {
+            let wanted: Vec<Move> = root_moves
+                .iter()
+                .copied()
+                .filter(|m| limits.searchmoves.contains(&m.to_string()))
+                .collect();
+            if !wanted.is_empty() {
+                root_moves = wanted.clone();
+                self.root_filter = wanted;
+            }
+        }
         let mut best_move = *root_moves.first()?;
+        // `go mate N`: a mate in N moves is at most 2N - 1 plies away.
+        let mate_depth = limits.mate.map(|n| (2 * n as i32).min(MAX_PLY as i32 - 1));
         let max_depth = limits
             .depth
+            .or(mate_depth)
             .unwrap_or(MAX_PLY as i32 - 1)
             .clamp(1, MAX_PLY as i32 - 1);
 
@@ -582,6 +602,9 @@ impl Searcher {
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             let m = moves[i];
+            if is_root && !self.root_filter.is_empty() && !self.root_filter.contains(&m) {
+                continue;
+            }
             let quiet = !is_tactical(board, m);
             let parent_hash = board.hash;
             let mover = board.side;
@@ -698,6 +721,11 @@ impl Searcher {
         } else {
             Bound::Upper
         };
+        // With `go searchmoves` the root's result covers only the listed moves,
+        // so a later search mustn't take it for the position's real score.
+        if is_root && !self.root_filter.is_empty() {
+            return best_score;
+        }
         self.tt.store(
             board.hash,
             depth,
@@ -1066,6 +1094,41 @@ mod tests {
         let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
         assert_eq!(best.unwrap().to_string(), "a1a8");
         assert_eq!(depths, [1]);
+    }
+
+    #[test]
+    fn searchmoves_and_mate() {
+        let board = Board::from_fen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1").unwrap();
+        let mut searcher = Searcher::new(4, Arc::new(AtomicBool::new(false)));
+        // Ra8 mates, but only king moves are allowed.
+        let limits = Limits {
+            depth: Some(4),
+            searchmoves: vec!["g1f1".into(), "g1h1".into()],
+            ..Limits::default()
+        };
+        let best = searcher.search(&board, &[], &limits, |_| {}).unwrap();
+        assert!(["g1f1", "g1h1"].contains(&best.to_string().as_str()));
+        // That result isn't the position's: the table must not keep it.
+        assert!(searcher.tt.probe(board.hash).is_none());
+        // A list with no legal move is ignored.
+        let limits = Limits {
+            depth: Some(3),
+            searchmoves: vec!["e2e4".into()],
+            ..Limits::default()
+        };
+        let best = searcher.search(&board, &[], &limits, |_| {}).unwrap();
+        assert_eq!(best.to_string(), "a1a8");
+        // go mate 1: finds it and stops at 2 plies.
+        let limits = Limits {
+            mate: Some(1),
+            ..Limits::default()
+        };
+        let mut depth = 0;
+        let best = searcher
+            .search(&board, &[], &limits, |r| depth = r.depth)
+            .unwrap();
+        assert_eq!(best.to_string(), "a1a8");
+        assert!(depth <= 2);
     }
 
     #[test]
