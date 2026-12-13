@@ -78,6 +78,11 @@ protocol only, and the match tool, fastchess, speaks UCI).
   engines' scores stay within 10 centipawns for 8 moves; a loss when both
   engines agree for 3 moves that one side is down 800 centipawns or more; a
   draw at 250 moves.
+- A time margin of 100 ms for every engine: a move that overruns the clock by
+  less than that doesn't lose. The first 286 games of the 0.2.0-dev.1 run had
+  no margin, and Tofiks lost 4 games by exactly 1 ms, which says more about
+  the match tool's zero tolerance than about either engine; ELO.md shows the
+  rating with those games counted as draws too.
 - fastchess 1.8.3, 8 games at a time on an Oracle Cloud VM.Standard.E5.Flex
   with 8 cores (16 threads, AMD EPYC 9J14), so each engine has a core to
   itself while it thinks.
@@ -113,10 +118,12 @@ and a `run.json` that lists the opponents' ratings, and writes the summary that
   amounts from extra time, so this can move the result a little, probably by
   less than ±20, in an unknown direction.
 - **Different openings and adjudication than CCRL's.** Small, but not zero.
-- **An opponent's own bugs.** Stash 21.0 sometimes overruns its clock in very
-  long endgames (4 to 5 seconds over, in drawn positions; the VM was half busy,
-  so not overload). CCRL counts such losses, and so does this fit; ELO.md also
-  shows the rating with those games counted as draws.
+- **Opponents' time losses.** Stash 21.0 sometimes overruns its clock in very
+  long endgames (4 to 5 seconds over, in drawn positions; the VM was half
+  busy, so not overload), a real loss that CCRL would count too. Tofiks lost 4
+  games by 1 ms before the margin was added. The fit counts all of them as
+  played; ELO.md also shows the rating with every opponent's time loss counted
+  as a draw, and the difference is the most they can matter.
 
 So a CCRL Blitz estimate of, for example, 2830 ± 25 is best read as "probably
 between about 2790 and 2870 on CCRL Blitz".
