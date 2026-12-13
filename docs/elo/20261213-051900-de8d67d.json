@@ -1,0 +1,109 @@
+{
+ "id": "20261213-051900-de8d67d",
+ "date": "2026-12-13",
+ "commit": "de8d67d",
+ "dirty": false,
+ "version": "0.2.0-dev.1",
+ "engine": "SoberChess",
+ "tc": "120+1",
+ "threads": 1,
+ "hash": 64,
+ "book": "8moves_v3.pgn",
+ "concurrency": 8,
+ "hardware": "Oracle Cloud E5.Flex, 8 cores, AMD EPYC 9J14",
+ "note": "Release download, net v2.0. 1,186 games in 3 parts (see ELO-METHOD.md); 0 time losses, illegal moves or crashes by SoberChess",
+ "opponents": [
+  {
+   "opponent": "Stash-21.0",
+   "rating": 2713,
+   "games": 225,
+   "wins": 114,
+   "draws": 80,
+   "losses": 31,
+   "score": 68.4,
+   "estimate": 2848
+  },
+  {
+   "opponent": "Tofiks-1.6.0",
+   "rating": 2774,
+   "games": 172,
+   "wins": 68,
+   "draws": 57,
+   "losses": 47,
+   "score": 56.1,
+   "estimate": 2817
+  },
+  {
+   "opponent": "byte-knight-4.0.0",
+   "rating": 2862,
+   "games": 171,
+   "wins": 54,
+   "draws": 72,
+   "losses": 45,
+   "score": 52.6,
+   "estimate": 2880
+  },
+  {
+   "opponent": "Daydreamer-2.0.0-pre2",
+   "rating": 2899,
+   "games": 172,
+   "wins": 40,
+   "draws": 57,
+   "losses": 75,
+   "score": 39.8,
+   "estimate": 2827
+  },
+  {
+   "opponent": "Stash-25.0",
+   "rating": 2932,
+   "games": 224,
+   "wins": 35,
+   "draws": 92,
+   "losses": 97,
+   "score": 36.2,
+   "estimate": 2833
+  }
+ ],
+ "stockfish": [
+  {
+   "opponent": "Stockfish-19-Elo2750",
+   "rating": 2750,
+   "games": 222,
+   "wins": 132,
+   "draws": 49,
+   "losses": 41,
+   "score": 70.5,
+   "estimate": 2901
+  }
+ ],
+ "scale": "ccrl-blitz",
+ "rating": 2841,
+ "ci95": 23,
+ "games": 964,
+ "opponents_info": {
+  "Stash-21.0": {
+   "ccrl": 2713,
+   "ccrl_ci": 14
+  },
+  "Tofiks-1.6.0": {
+   "ccrl": 2774,
+   "ccrl_ci": 16
+  },
+  "byte-knight-4.0.0": {
+   "ccrl": 2862,
+   "ccrl_ci": 15
+  },
+  "Daydreamer-2.0.0-pre2": {
+   "ccrl": 2899,
+   "ccrl_ci": 9
+  },
+  "Stash-25.0": {
+   "ccrl": 2932,
+   "ccrl_ci": 18
+  }
+ },
+ "opponent_time_losses": 12,
+ "rating_time_losses_as_draws": 2836,
+ "uci_elo": 2901,
+ "uci_elo_ci95": 50
+}

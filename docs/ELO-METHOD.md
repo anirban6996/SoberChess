@@ -106,6 +106,22 @@ protocol only, and the match tool, fastchess, speaks UCI).
 and a `run.json` that lists the opponents' ratings, and writes the summary that
 `scripts/elo.sh --history` turns into [ELO.md](ELO.md).
 
+### The 0.2.0-dev.1 run, in three parts
+
+The run grew while it was played; every finished game counts in the fit.
+
+| Part | Games | Opponents | Time margin |
+|---|---:|---|---|
+| 1 | 156 | Stash 21.0, Stash 25.0, Stockfish at 2750 | none |
+| 2 | 130 | all six | none |
+| 3 | 900 | all six | 100 ms |
+
+Part 2 added three opponents for a broader pool. Part 3 added the time margin
+after Tofiks's 1 ms losses. fastchess can't resume a gauntlet of more than two
+engines, so each change started a new part instead of continuing the old one.
+In all 1,186 games, SoberChess lost no game on time, made no illegal move and
+never crashed.
+
 ### Accuracy: what the ± doesn't include
 
 - **The opponents' own ratings are uncertain** (±9 to ±18 each). With five
