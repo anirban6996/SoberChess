@@ -121,9 +121,10 @@ and a `run.json` that lists the opponents' ratings, and writes the summary that
 - **Opponents' time losses.** Stash 21.0 sometimes overruns its clock in very
   long endgames (4 to 5 seconds over, in drawn positions; the VM was half
   busy, so not overload), a real loss that CCRL would count too. Tofiks lost 4
-  games by 1 ms before the margin was added. The fit counts all of them as
-  played; ELO.md also shows the rating with every opponent's time loss counted
-  as a draw, and the difference is the most they can matter.
+  games by 1 ms before the margin was added. Daydreamer once quit in the
+  middle of a game. The fit counts all of these as played (our wins); ELO.md
+  also shows the rating with every such forfeit counted as a draw, and the
+  difference is the most they can matter.
 
 So a CCRL Blitz estimate of, for example, 2830 ± 25 is best read as "probably
 between about 2790 and 2870 on CCRL Blitz".

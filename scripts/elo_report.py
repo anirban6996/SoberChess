@@ -142,7 +142,8 @@ def cmd_fit(run_dir):
 
 def gauntlet_results(run_dir, engine_prefix):
     """{opponent: [wins, draws, losses]} for the engine whose name starts with
-    engine_prefix, and {opponent: time-forfeit wins}, from the run's PGNs."""
+    engine_prefix, and {opponent: wins by forfeit} (the opponent lost on time or
+    its program quit mid-game), from the run's PGNs."""
     res, forfeits = defaultdict(lambda: [0, 0, 0]), defaultdict(int)
     for path in sorted(glob.glob(os.path.join(run_dir, "*.pgn"))):
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -162,7 +163,7 @@ def gauntlet_results(run_dir, engine_prefix):
                 res[opp][1] += 1
             elif (result == "1-0") == white:
                 res[opp][0] += 1
-                if "loses on time" in g:
+                if "loses on time" in g or "disconnects" in g:
                     forfeits[opp] += 1
             else:
                 res[opp][2] += 1
@@ -210,8 +211,9 @@ def cmd_gauntlet(run_dir):
     games = sum(r["games"] for r in rows)
     print(f"\n{meta.get('engine', ENGINE)} ≈ {rating:.0f} ± {ci:.0f} (95%), {games} games, CCRL Blitz scale")
 
-    # Time losses by an opponent in a game the fit counts as our win: the same
-    # fit with each of those counted as a draw instead, to show how much they matter.
+    # Forfeits by an opponent (time loss, or its program quit) in games the fit
+    # counts as our win: the same fit with each counted as a draw instead, to
+    # show how much they matter.
     adj = {o: list(wdl) for o, wdl in res.items()}
     for o, k in forfeits.items():
         adj[o][0] -= k
@@ -222,7 +224,7 @@ def cmd_gauntlet(run_dir):
                    opponent_time_losses=sum(forfeits.get(o, 0) for o in ccrl),
                    rating_time_losses_as_draws=round(no_forfeits[0]) if no_forfeits else None)
     if forfeits:
-        print(f"opponents' time losses: {forfeits}; counted as draws instead: {no_forfeits[0]:.0f}")
+        print(f"opponents' forfeits (time, crash): {forfeits}; counted as draws instead: {no_forfeits[0]:.0f}")
 
     sf_res = {o: r for o, r in res.items() if o in sf}
     if sf_res:
@@ -314,7 +316,8 @@ def cmd_history(docs_dir):
                            f"{o['wins']}-{o['draws']}-{o['losses']} | {o['score']}% | {est} |")
             out.append("")
             if r.get("opponent_time_losses"):
-                out += [f"Opponents lost {r['opponent_time_losses']} games on time; counted as draws instead, "
+                out += [f"Opponents lost {r['opponent_time_losses']} games by forfeit (on time, or their program "
+                        f"quit mid-game); counted as draws instead, "
                         f"the rating would be {r['rating_time_losses_as_draws']}.", ""]
             if "uci_elo" in r:
                 out += [f"Against Stockfish's UCI_Elo: {r['uci_elo']} ± {r['uci_elo_ci95']}.", ""]
