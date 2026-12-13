@@ -18,7 +18,7 @@ It has four parts:
 
 ## 1. The whole program on one page
 
-About 2,800 lines in 12 files. Two threads, one stream of text in and one out.
+About 2,800 lines in 12 files. Two threads (more with the `Threads` option), one stream of text in and one out.
 
 ```
               stdin (text)                                   stdout (text)

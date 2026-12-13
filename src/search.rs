@@ -10,7 +10,7 @@
 //! - Moves are ordered: TT move, captures (MVV-LVA), queen promotions,
 //!   killer moves, then quiet moves by history score.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -141,7 +141,8 @@ pub struct Report {
 }
 
 pub struct Searcher {
-    tt: TranspositionTable,
+    /// Shared with the other search threads, if any (see tt.rs).
+    tt: Arc<TranspositionTable>,
     /// Two quiet moves per ply that recently caused a beta cutoff.
     killers: [[Option<Move>; 2]; MAX_PLY],
     /// `null_moves[ply]`: the move made at `ply` on the current line is a null
@@ -169,6 +170,14 @@ pub struct Searcher {
     strength: Strength,
     /// Changes every game so a weakened engine makes different mistakes.
     noise_seed: u64,
+    /// With several search threads: nodes searched by the helper threads,
+    /// which they add to as they go and the main thread includes in its
+    /// reports. `None` when searching alone.
+    helper_nodes: Option<Arc<AtomicU64>>,
+    /// True for a helper thread: it adds its nodes to `helper_nodes`.
+    is_helper: bool,
+    /// How many of `nodes` a helper has already added to `helper_nodes`.
+    published_nodes: u64,
     /// The NNUE evaluation, if one is loaded; otherwise the hand-written one.
     nnue: Option<Arc<Network>>,
     /// NNUE accumulators, one pair per ply (`2 * hidden` values each): ply
@@ -178,8 +187,16 @@ pub struct Searcher {
 
 impl Searcher {
     pub fn new(hash_megabytes: usize, stop_signal: Arc<AtomicBool>) -> Searcher {
+        Searcher::with_table(
+            Arc::new(TranspositionTable::new(hash_megabytes)),
+            stop_signal,
+        )
+    }
+
+    /// A searcher using an existing table, so several threads can share one.
+    pub fn with_table(tt: Arc<TranspositionTable>, stop_signal: Arc<AtomicBool>) -> Searcher {
         Searcher {
-            tt: TranspositionTable::new(hash_megabytes),
+            tt,
             killers: [[None; 2]; MAX_PLY],
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
@@ -195,8 +212,34 @@ impl Searcher {
             node_limit: None,
             strength: Strength::FULL,
             noise_seed: random_seed(),
+            helper_nodes: None,
+            is_helper: false,
+            published_nodes: 0,
             nnue: None,
             accumulators: Vec::new(),
+        }
+    }
+
+    /// Joins a group of search threads sharing `helper_nodes`: the main thread
+    /// reports the group's total, helpers add their nodes to it.
+    pub fn join_group(&mut self, helper_nodes: Arc<AtomicU64>, is_helper: bool) {
+        self.helper_nodes = Some(helper_nodes);
+        self.is_helper = is_helper;
+    }
+
+    /// Nodes to report: this thread's, plus the helpers' when this is the main
+    /// thread of a group.
+    fn reported_nodes(&self) -> u64 {
+        match &self.helper_nodes {
+            Some(counter) if !self.is_helper => self.nodes + counter.load(Ordering::Relaxed),
+            _ => self.nodes,
+        }
+    }
+
+    fn publish_nodes(&mut self) {
+        if let (true, Some(counter)) = (self.is_helper, &self.helper_nodes) {
+            counter.fetch_add(self.nodes - self.published_nodes, Ordering::Relaxed);
+            self.published_nodes = self.nodes;
         }
     }
 
@@ -244,7 +287,16 @@ impl Searcher {
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
-        self.tt = TranspositionTable::new(megabytes);
+        self.tt = Arc::new(TranspositionTable::new(megabytes));
+    }
+
+    /// The table, to share it with another searcher.
+    pub fn table(&self) -> Arc<TranspositionTable> {
+        Arc::clone(&self.tt)
+    }
+
+    pub fn set_table(&mut self, tt: Arc<TranspositionTable>) {
+        self.tt = tt;
     }
 
     /// Empty the transposition table (UCI `Clear Hash`), keeping the rest.
@@ -255,6 +307,12 @@ impl Searcher {
     /// Forget everything learned from the previous game.
     pub fn new_game(&mut self) {
         self.tt.clear();
+        self.forget_game();
+    }
+
+    /// Like `new_game`, but leaves the (possibly shared) table alone: for
+    /// helper threads, whose table the main thread clears once for all.
+    pub fn forget_game(&mut self) {
         *self.history = [[0; 64]; 64];
         self.killers = [[None; 2]; MAX_PLY];
         self.noise_seed = random_seed();
@@ -279,6 +337,7 @@ impl Searcher {
             (a, b) => a.or(b),
         };
         self.nodes = 0;
+        self.published_nodes = 0;
         self.stopped = false;
         self.killers = [[None; 2]; MAX_PLY];
         self.age_history();
@@ -353,7 +412,7 @@ impl Searcher {
                 depth,
                 seldepth: self.seldepth,
                 score,
-                nodes: self.nodes,
+                nodes: self.reported_nodes(),
                 elapsed: self.start.elapsed(),
                 hashfull: self.tt.hashfull(),
                 pv: self.pv[0].clone(),
@@ -739,6 +798,7 @@ impl Searcher {
                 .hard
                 .is_some_and(|hard| self.start.elapsed() >= hard);
             self.stopped = out_of_time || self.stop_signal.load(Ordering::Relaxed);
+            self.publish_nodes();
         }
         self.stopped
     }

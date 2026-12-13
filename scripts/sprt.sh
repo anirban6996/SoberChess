@@ -19,6 +19,10 @@
 #   CONCURRENCY  games in parallel (default: number of CPUs)
 #   ROUNDS       most game pairs before giving up (default 15000)
 #   ELO0, ELO1   SPRT bounds in normalized Elo, to override the mode's
+#   NEW_OPTIONS, BASE_OPTIONS
+#                fastchess engine settings for one side only, space-separated,
+#                e.g. NEW_OPTIONS="option.Threads=4". With these set, the two
+#                sides may be the same code (to measure an option itself).
 #
 # Modes (bounds are a common choice, not derived; see docs/TOOLS.md):
 #   gain     elo0=0  elo1=5   H1 = the change gains Elo
@@ -90,7 +94,7 @@ else
     [[ -z "$(git -C "$ROOT" status --porcelain -- src Cargo.toml Cargo.lock build.rs)" ]] || DIRTY=-dirty
     BASE_NAME="base-$BASE_COMMIT"
     NEW_NAME="new-$NEW_COMMIT$DIRTY"
-    if [[ "$BASE_COMMIT" == "$NEW_COMMIT" && -z "$DIRTY" ]]; then
+    if [[ "$BASE_COMMIT" == "$NEW_COMMIT" && -z "$DIRTY" && -z "${NEW_OPTIONS:-}${BASE_OPTIONS:-}" ]]; then
         echo "base ($BASE_REF) and the working tree are the same code; nothing to test" >&2
         exit 2
     fi
@@ -122,12 +126,15 @@ TC=$TC
 HASH=$HASH
 ELO0=$ELO0
 ELO1=$ELO1
+NEW_OPTIONS="${NEW_OPTIONS:-}"
+BASE_OPTIONS="${BASE_OPTIONS:-}"
 BASE_BENCH=$BASE_BENCH
 NEW_BENCH=$NEW_BENCH
 EOF
     echo
     echo "Run:   $(basename "$DIR")"
     echo "Test:  $NEW_NAME vs $BASE_NAME, $MODE [$ELO0, $ELO1], tc $TC, hash $HASH MB, $CONCURRENCY at a time"
+    [[ -z "${NEW_OPTIONS:-}${BASE_OPTIONS:-}" ]] || echo "Options: new [${NEW_OPTIONS:-}], base [${BASE_OPTIONS:-}]"
     if [[ "$BASE_BENCH" == "$NEW_BENCH" ]]; then
         echo "Bench: both $BASE_BENCH nodes, so the search is unchanged"
     else
@@ -145,8 +152,8 @@ play() {
         return
     fi
     fastchess \
-        -engine name="$NEW_NAME" cmd="$DIR/new" \
-        -engine name="$BASE_NAME" cmd="$DIR/base" \
+        -engine name="$NEW_NAME" cmd="$DIR/new" ${NEW_OPTIONS:-} \
+        -engine name="$BASE_NAME" cmd="$DIR/base" ${BASE_OPTIONS:-} \
         -each proto=uci tc="$TC" option.Hash="$HASH" \
         -openings file="$BOOK" format=pgn order=random \
         -rounds "$ROUNDS" -repeat -concurrency "$CONCURRENCY" \
