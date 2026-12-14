@@ -122,6 +122,10 @@ engines, so each change started a new part instead of continuing the old one.
 In all 1,186 games, SoberChess lost no game on time, made no illegal move and
 never crashed.
 
+Every game, the exact commands, logs and settings of the 0.2.0-dev.1 run are
+in the CC0 release
+[`data-rating-v0.2.0`](https://github.com/anirban6996/SoberChess/releases/tag/data-rating-v0.2.0).
+
 ### Accuracy: what the ± doesn't include
 
 - **The opponents' own ratings are uncertain** (±9 to ±18 each). With five
