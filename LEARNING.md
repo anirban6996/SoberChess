@@ -38,7 +38,7 @@ About 2,800 lines in 12 files. Two threads (more with the `Threads` option), one
  │                 movegen.rs  generate moves, try_move = clone + make   │
  │                 board.rs    make_move: change the array, XOR the hash │
  │                 tt.rs       hash table: Vec<Option<Entry>>            │
- │                 eval.rs     evaluate(board) → i32                     │
+ │                 nnue.rs     net.evaluate(accumulators) → i32          │
  │               quiescence → … (more recursion)                         │
  │ time.rs     how long to think · checks the stop flag every 2048 nodes │
  └───────────────────────────────────────────────────────────────────────┘

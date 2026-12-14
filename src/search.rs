@@ -16,7 +16,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::board::Board;
-use crate::eval::evaluate;
 use crate::movegen::{
     captured_piece, generate_pseudo_legal_moves, in_check, is_tactical, legal_moves, see,
 };
@@ -181,7 +180,7 @@ pub struct Searcher {
     /// How many of `nodes` a helper has already added to `helper_nodes`.
     published_nodes: u64,
     /// The NNUE evaluation, if one is loaded; otherwise the hand-written one.
-    nnue: Option<Arc<Network>>,
+    nnue: Arc<Network>,
     /// NNUE accumulators, one pair per ply (`2 * hidden` values each): ply
     /// `p`'s are updated from ply `p - 1`'s as moves are made.
     accumulators: Vec<i16>,
@@ -197,6 +196,7 @@ impl Searcher {
 
     /// A searcher using an existing table, so several threads can share one.
     pub fn with_table(tt: Arc<TranspositionTable>, stop_signal: Arc<AtomicBool>) -> Searcher {
+        let net = Network::built_in();
         Searcher {
             tt,
             killers: [[None; 2]; MAX_PLY],
@@ -218,8 +218,8 @@ impl Searcher {
             helper_nodes: None,
             is_helper: false,
             published_nodes: 0,
-            nnue: None,
-            accumulators: Vec::new(),
+            accumulators: vec![0; (MAX_PLY + 1) * 2 * net.hidden],
+            nnue: net,
         }
     }
 
@@ -253,40 +253,32 @@ impl Searcher {
     /// The static evaluation, plus the strength handicap's noise (zero at full
     /// strength).
     fn evaluate(&self, board: &Board, ply: usize) -> i32 {
-        let score = match &self.nnue {
-            Some(net) => {
-                let width = 2 * net.hidden;
-                let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
-                // The incrementally updated accumulators must match a fresh sum.
-                debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
-                // A net's output has no built-in limit; keep it below the
-                // mate scores so the search never reads it as a forced mate.
-                score.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
-            }
-            None => evaluate(board),
-        };
+        let net = &self.nnue;
+        let width = 2 * net.hidden;
+        let score = net.evaluate(&self.accumulators[ply * width..][..width], board.side);
+        // The incrementally updated accumulators must match a fresh sum.
+        debug_assert_eq!(score, net.evaluate_board(board), "{}", board.to_fen());
+        // A net's output has no built-in limit; keep it below the mate scores
+        // so the search never reads it as a forced mate.
+        let score = score.clamp(-MATE_BOUND + 1, MATE_BOUND - 1);
         score + self.strength.noise(board.hash, self.noise_seed)
     }
 
-    /// Uses `net` as the evaluation, or the hand-written one with `None`.
-    /// Clears the hash table: its scores came from the old evaluation.
-    pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+    /// Evaluates with `net` from now on (a new searcher has the built-in
+    /// net). Clears the hash table: its scores came from the old net.
+    pub fn set_network(&mut self, net: Arc<Network>) {
         self.tt.clear();
-        self.accumulators = match &net {
-            Some(n) => vec![0; (MAX_PLY + 1) * 2 * n.hidden],
-            None => Vec::new(),
-        };
+        self.accumulators = vec![0; (MAX_PLY + 1) * 2 * net.hidden];
         self.nnue = net;
     }
 
     /// Ply `ply + 1`'s accumulators, from ply `ply`'s: `parent` is the squares
-    /// before the move just made on `child`. Does nothing without a network.
+    /// before the move just made on `child`.
     fn update_accumulators(&mut self, parent: &[Option<Piece>; 64], child: &Board, ply: usize) {
-        if let Some(net) = &self.nnue {
-            let width = 2 * net.hidden;
-            let (before, after) = self.accumulators.split_at_mut((ply + 1) * width);
-            net.update(parent, &before[ply * width..], child, &mut after[..width]);
-        }
+        let net = &self.nnue;
+        let width = 2 * net.hidden;
+        let (before, after) = self.accumulators.split_at_mut((ply + 1) * width);
+        net.update(parent, &before[ply * width..], child, &mut after[..width]);
     }
 
     pub fn set_hash_size(&mut self, megabytes: usize) {
@@ -351,9 +343,8 @@ impl Searcher {
         // (make/unmake), so it works on its own copy.
         let mut board = board.clone();
         let board = &mut board;
-        if let Some(net) = &self.nnue {
-            net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
-        }
+        let net = &self.nnue;
+        net.refresh(board, &mut self.accumulators[..2 * net.hidden]);
         let mut root_moves = legal_moves(board);
         // `go searchmoves`: keep only the listed moves. A list with no legal
         // move in it is ignored, so there's always something to play.

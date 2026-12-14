@@ -7,8 +7,7 @@
 #
 # The tag must match the Cargo.toml version or the release is refused.
 # A tag with a pre-release part (v0.2.0-dev.1) becomes a GitHub pre-release,
-# never "Latest". Every archive includes the default net, sober.nnue, from
-# the data release named below, checked against its SHA-256.
+# never "Latest". The default net is built into the binary (nets/).
 name: Release
 
 on:
@@ -20,9 +19,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The default net (v2.0, CC0): docs/NNUE-V2.0.md. Change both together.
-  NET_RELEASE: data-nnue-v2.0
-  NET_SHA256: 0ccf1dfcfe727329ed399865d66734942124eea9ef672e92ff3dd0d025708846
 
 jobs:
   verify:
@@ -88,20 +84,12 @@ jobs:
             cargo build --release --locked --target "${{ matrix.target }}"
           fi
 
-      - name: Default net
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$NET_RELEASE" --repo "$GITHUB_REPOSITORY" --pattern sober.nnue
-          echo "$NET_SHA256  sober.nnue" | sha256sum -c -
-
       - name: Package
         shell: bash
         run: |
           dir="sober-chess-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir "$dir"
-          cp README.md LICENSE sober.nnue "$dir/"
+          cp README.md LICENSE "$dir/"
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/${{ matrix.target }}/release/sober-chess.exe" "$dir/"
             7z a "$dir.zip" "$dir"

@@ -12,10 +12,10 @@ this way. For a guided path through the code, start with
 | `uci.rs` | 619 | Protocol loop, the `Engine` state, the search threads | everything below |
 | `bench.rs` | 51 | Fixed-depth benchmark over 8 positions | `search` |
 | `time.rs` | 150 | Parsing `go`, turning a clock into time limits | `piece` |
-| `search.rs` | 716 | Iterative deepening, PVS, quiescence, move ordering | `movegen`, `eval`, `tt`, `time`, `strength` |
+| `search.rs` | 716 | Iterative deepening, PVS, quiescence, move ordering | `movegen`, `nnue`, `tt`, `time`, `strength` |
 | `strength.rs` | 149 | Skill levels: node caps and evaluation noise | nothing |
 | `tt.rs` | 274 | Transposition table, shared by all search threads without a lock | `moves`, `piece` |
-| `eval.rs` | 439 | Static evaluation and its tuning tables | `board` |
+| `nnue.rs` | 650 | The evaluation: a neural network updated move by move; the built-in net | `board`, `piece` |
 | `movegen.rs` | 389 | Move generation, attack detection, legality, perft | `board`, `bitboard` |
 | `board.rs` | 412 | Board state, FEN, `make_move`, hashing | `piece`, `moves`, `zobrist`, `bitboard` |
 | `bitboard.rs` | 254 | Square sets as `u64`, attack tables built at compile time | `piece` (tests only) |
@@ -48,8 +48,7 @@ pub struct Board {                          // 280 bytes
 
 **Squares.** Squares are numbered 0..64 in reading order from White's side:
 0 = a8, 7 = h8, 56 = a1, 63 = h1. So `row = sq / 8` (row 0 is rank 8),
-`file = sq % 8`, and the rank is `8 - row`. Piece-square tables in `eval.rs`
-are written in this same layout, so they look like the board.
+`file = sq % 8`, and the rank is `8 - row`.
 
 Pieces are stored twice, because each shape answers a different question fast:
 
@@ -161,33 +160,25 @@ The replacement scheme is *always replace*, except that an existing best move
 is kept when the new result has none. Its size comes from the UCI `Hash`
 option (default 64 MB).
 
-## Evaluation (`eval.rs`)
+## Evaluation (`nnue.rs`)
 
-`evaluate(board) -> i32` returns centipawns **from the side to move's
-point of view**: positive means the side to move is better. That's what
-negamax needs.
+The evaluation is a small neural network, an NNUE: 768 inputs (piece kind ×
+colour × square) per point of view, two hidden layers of 128 values (ours and
+theirs), clipped ReLU, one output in centipawns **from the side to move's
+point of view**, which is what negamax needs.
 
-The evaluation is *tapered*. Every term has a middlegame (MG) and an endgame
-(EG) value, summed separately for each side. A game phase (0..24, counted
-from the non-pawn material left) blends the two:
+The first layer is a sum of one weight column per piece on the board. The
+search keeps that sum (the *accumulator*) for every ply and, after a move,
+adds and subtracts only the columns that changed (`Searcher::update_accumulators`).
+Debug builds check every incremental update against a fresh sum.
 
-```
-score = (mg × phase + eg × (24 − phase)) / 24
-```
-
-The terms are:
-- material;
-- piece-square tables;
-- doubled, isolated and passed pawns;
-- rooks on open and semi-open files;
-- the bishop pair;
-- in pawnless endings, a *mop-up* bonus that drives the losing king to the
-  edge.
-
-All tuning numbers are constants at the top of the file.
+The default net, v2.0, is compiled into the binary (`nets/`,
+`Network::built_in`), so the engine never runs without one. `EvalFile` loads
+another file; the format is in `Network::to_bytes`. How the nets are trained
+is in `trainer/` and docs/NNUE-V2.0.md.
 
 Two invariants are tested:
-- the starting position scores 0;
+- the incremental accumulators equal a fresh sum, for every SIMD variant;
 - a position and its colour-mirrored twin score the same for the side to move.
 
 ## Search (`search.rs`)
@@ -336,5 +327,5 @@ These are known, not bugs; each one is a good project:
   else it's still three fields.
 - **The TT always replaces.** A depth-preferred or bucketed scheme keeps
   valuable entries longer.
-- **The evaluation is hand-tuned.** It has no king safety or mobility, and
-  its weights have never been tuned automatically.
+- **The net is small** (128 hidden values) and trained on 300,000 games.
+  Bigger nets need far more games; see TODO.md section 6.

@@ -1,7 +1,6 @@
 //! `sober-chess datagen`: plays games against itself and writes positions
-//! labelled with the search score and the game's result. This is the training
-//! data for Texel tuning and, later, the NNUE. Only our own games, no outside
-//! data (see docs/ORIGINS.md).
+//! labelled with the search score and the game's result: the training data
+//! for the NNUE. Only our own games, no outside data (see docs/ORIGINS.md).
 //!
 //! Each line of the output file is one position:
 //!
@@ -25,7 +24,7 @@ use std::time::Instant;
 
 use crate::board::Board;
 use crate::movegen::{in_check, is_tactical, legal_moves};
-use crate::nnue::Network;
+use crate::nnue::{Network, BUILT_IN_NAME};
 use crate::piece::Color;
 use crate::search::{Searcher, MATE_BOUND};
 use crate::time::Limits;
@@ -67,7 +66,7 @@ pub struct Settings {
     pub nodes: u64,
     pub threads: usize,
     pub seed: u64,
-    /// An NNUE file to evaluate with (`None`: the hand-written evaluation).
+    /// An NNUE file to evaluate with (`None`: the built-in net).
     pub evalfile: Option<String>,
     /// The command line, for the notes file.
     pub command: String,
@@ -81,12 +80,12 @@ struct Sample {
 
 pub fn run(settings: &Settings) -> io::Result<()> {
     let network = match &settings.evalfile {
-        Some(path) => Some(Arc::new(Network::load(path).map_err(io::Error::other)?)),
-        None => None,
+        Some(path) => Arc::new(Network::load(path).map_err(io::Error::other)?),
+        None => Network::built_in(),
     };
     let notes_path = format!("{}.notes", settings.out);
     let mut notes = File::create(&notes_path)?;
-    write!(notes, "{}", notes_header(settings, network.as_deref()))?;
+    write!(notes, "{}", notes_header(settings, &network))?;
     let mut out = BufWriter::new(File::create(&settings.out)?);
     let started = Instant::now();
     let next_game = Arc::new(AtomicU64::new(0));
@@ -146,11 +145,9 @@ pub fn run(settings: &Settings) -> io::Result<()> {
 
 /// The start of the notes file written next to the data: what made it, so a
 /// data set's origin never has to be pieced together from logs afterwards.
-fn notes_header(settings: &Settings, network: Option<&Network>) -> String {
-    let evaluation = match (network, &settings.evalfile) {
-        (Some(net), Some(path)) => format!("NNUE {path} ({} hidden)", net.hidden),
-        _ => "hand-written".to_string(),
-    };
+fn notes_header(settings: &Settings, network: &Network) -> String {
+    let source = settings.evalfile.as_deref().unwrap_or(BUILT_IN_NAME);
+    let evaluation = format!("NNUE {source} ({} hidden)", network.hidden);
     format!(
         "SoberChess datagen notes\n\
          command: {}\n\

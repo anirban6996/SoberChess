@@ -47,11 +47,6 @@ pub const fn row_mask(row: usize) -> Bitboard {
     0xFF << (row * 8)
 }
 
-/// Column 0 is the a-file.
-pub const fn file_mask(file: usize) -> Bitboard {
-    0x0101_0101_0101_0101 << file
-}
-
 /// Square reached from `square` by moving `df` files and `dr` rows, or `None`
 /// if that leaves the board. Working in file/row coordinates means a step can
 /// never wrap from the h-file round to the a-file.

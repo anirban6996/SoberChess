@@ -35,6 +35,9 @@ jobs:
       - name: Formatting
         run: cargo fmt --check
 
+      - name: Built-in net matches its checksum
+        run: cd nets && sha256sum -c SHA256SUMS
+
       - name: Lints
         run: cargo clippy --all-targets --locked -- -D warnings
 

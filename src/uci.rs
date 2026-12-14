@@ -12,15 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crate::board::Board;
-use crate::eval::evaluate;
 use crate::movegen::{legal_moves, perft, perft_unmake, try_move};
-use crate::nnue::Network;
+use crate::nnue::{Network, BUILT_IN_NAME};
 use crate::search::{Report, Searcher, MATE, MATE_BOUND};
 use crate::strength::{Strength, MAX_ELO, MAX_LEVEL, MIN_ELO, MIN_LEVEL};
 use crate::time::{Limits, MAX_MOVE_OVERHEAD_MS, MOVE_OVERHEAD_MS};
 
-/// The network loaded on `uci` if it's there (see `set_eval_file`).
-/// origin: guess — the name of our net files.
+/// A net file loaded on `uci` in place of the built-in net, if it's there
+/// (see `set_eval_file`). origin: guess — the name of our net files.
 const DEFAULT_EVAL_FILE: &str = "sober.nnue";
 
 /// `path` as given if it's a file, else (when relative) next to the engine.
@@ -121,8 +120,8 @@ struct Engine {
     limit_strength: bool,
     elo: u32,
     move_overhead: u64,
-    /// The loaded NNUE (`EvalFile`), or `None` for the hand-written evaluation.
-    network: Option<Arc<Network>>,
+    /// The NNUE: the built-in net, or one loaded with `EvalFile`.
+    network: Arc<Network>,
     /// Whether `DEFAULT_EVAL_FILE` has been looked for (once, on `uci`).
     default_net_tried: bool,
 }
@@ -145,19 +144,25 @@ impl Engine {
             limit_strength: false,
             move_overhead: MOVE_OVERHEAD_MS,
             elo: MAX_ELO,
-            network: None,
+            network: Network::built_in(),
             default_net_tried: false,
         }
     }
 
-    /// `EvalFile`: a network file, or empty for the hand-written evaluation.
-    /// A relative path is looked for in the working directory, then next to
-    /// the engine, so a `sober.nnue` beside the binary just works. The
-    /// default file being missing is fine (hand-written evaluation); any other
-    /// file that can't be loaded is an error, and the evaluation stays as it was.
+    /// `EvalFile`: a network file, or empty for the built-in net. A relative
+    /// path is looked for in the working directory, then next to the engine,
+    /// so a `sober.nnue` beside the binary just works. The default file being
+    /// missing is fine (the built-in net); any other file that can't be loaded
+    /// is an error, and the net stays as it was.
     fn set_eval_file(&mut self, value: &str) {
         let network = match value {
-            "" | "<empty>" => None,
+            "" | "<empty>" => {
+                send(
+                    &self.out,
+                    format!("info string NNUE: built-in {BUILT_IN_NAME}"),
+                );
+                Network::built_in()
+            }
             path => {
                 match find_file(path).map(|p| (Network::load(&p), p)) {
                     Some((Ok(net), p)) => {
@@ -169,7 +174,7 @@ impl Engine {
                                 net.simd().name()
                             ),
                         );
-                        Some(Arc::new(net))
+                        Arc::new(net)
                     }
                     Some((Err(e), _)) => {
                         send(
@@ -178,7 +183,7 @@ impl Engine {
                         );
                         return;
                     }
-                    None if path == DEFAULT_EVAL_FILE => None,
+                    None if path == DEFAULT_EVAL_FILE => Network::built_in(),
                     None => {
                         send(
                         &self.out,
@@ -252,7 +257,7 @@ impl Engine {
                     ),
                 );
                 // A path: an NNUE file made by trainer/train.py. Empty: the
-                // hand-written evaluation.
+                // built-in net.
                 send(
                     &self.out,
                     format!("option name EvalFile type string default {DEFAULT_EVAL_FILE}"),
@@ -307,12 +312,8 @@ impl Engine {
             }
             "eval" => {
                 let board = &self.position.board;
-                let score = evaluate(board);
-                send(&self.out, format!("Static eval (side to move): {score} cp"));
-                if let Some(net) = &self.network {
-                    let nnue = net.evaluate_board(board);
-                    send(&self.out, format!("NNUE eval (side to move): {nnue} cp"));
-                }
+                let score = self.network.evaluate_board(board);
+                send(&self.out, format!("NNUE eval (side to move): {score} cp"));
             }
             other => send(&self.out, format!("info string unknown command: {other}")),
         }
@@ -624,10 +625,16 @@ mod tests {
         let bad = session("setoption name EvalFile value /no/such/file\n");
         assert!(bad.contains("info string error"), "{bad}");
 
-        // The default name, missing: quietly the hand-written evaluation.
-        let quiet = session("setoption name EvalFile value sober-test-missing-default.nnue\n");
-        assert!(quiet.contains("can't find"), "{quiet}");
+        let missing = session("setoption name EvalFile value sober-test-missing.nnue\n");
+        assert!(missing.contains("can't find"), "{missing}");
         assert!(session("uci\n").contains("option name EvalFile type string default sober.nnue"));
+
+        // Empty: back to the built-in net, which needs no file.
+        let built_in =
+            session("setoption name EvalFile value\nposition startpos\neval\ngo depth 4\n");
+        assert!(built_in.contains("NNUE: built-in net v2.0"), "{built_in}");
+        assert!(built_in.contains("NNUE eval (side to move)"), "{built_in}");
+        assert_ne!(bestmove(&built_in), "0000");
     }
 
     /// Lazy SMP with a net: helpers added before or after `EvalFile` all get

@@ -23,6 +23,12 @@
 #                fastchess engine settings for one side only, space-separated,
 #                e.g. NEW_OPTIONS="option.Threads=4". With these set, the two
 #                sides may be the same code (to measure an option itself).
+#   NET          a net file both engines load instead of their built-in net:
+#                copied into the run directory as sober.nnue, which the engine
+#                finds next to itself. Use it to test a new net (same code on
+#                both sides plus NEW_OPTIONS=option.EvalFile=...), or against a
+#                commit from before nets were built in (before PR #50), which
+#                would otherwise use its hand-written evaluation.
 #
 # Modes (bounds are a common choice, not derived; see docs/TOOLS.md):
 #   gain     elo0=0  elo1=5   H1 = the change gains Elo
@@ -115,6 +121,7 @@ else
     cargo build --release --quiet --manifest-path "$ROOT/Cargo.toml"
     # Copied, so rebuilding during the match doesn't swap the engine mid-test.
     cp "$ROOT/target/release/sober-chess" "$DIR/new"
+    [[ -n "${NET:-}" ]] && cp "$NET" "$DIR/sober.nnue"
 
     BASE_BENCH="$(bench_nodes "$DIR/base")"
     NEW_BENCH="$(bench_nodes "$DIR/new")"

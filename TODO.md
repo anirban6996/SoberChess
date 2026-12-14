@@ -106,6 +106,9 @@ by default.
 
 ## 3. Texel tuning
 
+**Closed 2026-12-14:** the hand-written evaluation was removed; the engine
+evaluates with its net only, and the work goes into better nets (section 6).
+
 Fit the hand-written evaluation's numbers to game results. It is also the
 first half of the NNUE work: the same data, loss function and optimiser, with
 no hidden layer.
@@ -163,8 +166,10 @@ usable GPU and no PyTorch, so everything is in Rust with no dependencies.
   own data only. A test checks the engine's evaluation matches the trainer's
   on sample positions.
 - [ ] Name nets with small steps: the next one is **v1.1**.
-- [ ] **Keep both evaluations**, switchable with a UCI option, so the
-  hand-written one remains for learning and comparison.
+- [ ] ~~**Keep both evaluations**, switchable with a UCI option, so the
+  hand-written one remains for learning and comparison.~~ Dropped 2026-12-14:
+  the net is built into the engine instead, and the hand-written evaluation
+  is gone (its last version stays in git history, before PR #50).
 - [ ] **Test:** SPRT against the tuned hand-written evaluation, **at a time
   control** (not fixed nodes: the net is slower per node). A first small net
   may lose. Then iterate: more data, data from the NNUE engine itself, a
