@@ -41,11 +41,12 @@ The engine never loses on time: 0 time losses in 438 games, it stays inside
 even a 5 ms clock, and it answers `stop` in under 1 ms. But it spends its
 clock badly:
 
-- [ ] **It overshoots its own plan by 2.5×.** With 60 s on the clock it plans
+- [x] **It overshoots its own plan by 2.5×.** With 60 s on the clock it plans
   about 2 s per move (`soft`) but uses 5–6 s, because it starts another
   iteration just before `soft` runs out and then runs until `hard` (3× soft).
   Fix: don't start an iteration that probably can't finish. Measure how much
   longer each depth takes than the last, and decide from that.
+  Done in PR #40: +17.9 ± 8.5 Elo at 40+0.4.
 - [ ] **Hard limit too generous.** 3× soft lets one move eat a big chunk of
   the clock.
 - [ ] **Assumes 30 moves left (`DEFAULT_MOVES_TO_GO`, a copied folklore
@@ -198,4 +199,4 @@ first.
 - [ ] **`MultiPV`**: report the best N lines, for analysis tools. Search
   each root move outside the previous best lines.
 - [x] **`Clear Hash`** button: empties the transposition table without a new game.
-- [ ] **`go mate <n>`** and **`go searchmoves <moves>`**.
+- [x] **`go mate <n>`** and **`go searchmoves <moves>`**.
