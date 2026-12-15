@@ -35,9 +35,16 @@ use crate::piece::{Color, Piece};
 /// origin: derived — every piece on every square.
 pub const INPUTS: usize = 768;
 
-/// Marks the start of a network file, then the format version.
+/// Marks the start of a network file, then the format version: 1 has one
+/// output layer, 2 adds output buckets (a count in the header, then one
+/// output layer per bucket).
 const MAGIC: &[u8; 4] = b"SBNN";
-const VERSION: u32 = 1;
+const VERSION_ONE_OUTPUT: u32 = 1;
+const VERSION_BUCKETS: u32 = 2;
+
+/// Most output buckets a file may have: one per piece count (2..=32).
+/// origin: derived — there are only 31 different piece counts.
+const MAX_BUCKETS: usize = 31;
 
 /// A trained network, in the integer form the engine runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,10 +57,15 @@ pub struct Network {
     /// First layer, `INPUTS × hidden`: the column for input `i` starts at `i * hidden`.
     pub w1: Vec<i16>,
     pub b1: Vec<i16>,
-    /// Output weights: `hidden` for our side's values, then `hidden` for theirs.
+    /// Output buckets: each has its own output layer, picked by how many
+    /// pieces are on the board (`bucket`), so the opening and the endgame
+    /// can weigh the same hidden values differently. 1 = a single output.
+    pub buckets: usize,
+    /// Output weights, `2 * hidden` per bucket: `hidden` for our side's
+    /// values, then `hidden` for theirs.
     pub w2: Vec<i16>,
-    /// Output bias, already scaled by `qa * qb`.
-    pub b2: i64,
+    /// Output bias per bucket, already scaled by `qa * qb`.
+    pub b2: Vec<i64>,
     /// The vector instructions used, picked for this CPU when loaded.
     simd: Simd,
     /// Whether the output sum can be kept in 32-bit lanes without overflow
@@ -335,17 +347,27 @@ impl Network {
         &self.w1[input * self.hidden..(input + 1) * self.hidden]
     }
 
+    /// The output bucket for a position with `pieces` pieces on the board
+    /// (kings included): the 32 counts split evenly, fewest pieces first.
+    /// With 8 buckets: 2–4 pieces → 0, 5–8 → 1, ..., 29–32 → 7.
+    pub fn bucket(&self, pieces: u32) -> usize {
+        ((pieces.max(1) as usize - 1) * self.buckets / 32).min(self.buckets - 1)
+    }
+
     /// The evaluation in centipawns for `side` (the side to move), from both
-    /// accumulators.
-    pub fn evaluate(&self, acc: &[i16], side: Color) -> i32 {
+    /// accumulators; `pieces` (on the board, kings included) picks the
+    /// output bucket.
+    pub fn evaluate(&self, acc: &[i16], side: Color, pieces: u32) -> i32 {
         let (white, black) = acc.split_at(self.hidden);
         let (ours, theirs) = match side {
             Color::White => (white, black),
             Color::Black => (black, white),
         };
         let qa = self.qa as i16;
-        let (w_ours, w_theirs) = self.w2.split_at(self.hidden);
-        let mut sum = self.b2;
+        let bucket = self.bucket(pieces);
+        let w2 = &self.w2[bucket * 2 * self.hidden..][..2 * self.hidden];
+        let (w_ours, w_theirs) = w2.split_at(self.hidden);
+        let mut sum = self.b2[bucket];
         for (values, weights) in [(ours, w_ours), (theirs, w_theirs)] {
             sum += if self.dot_fits_i32 {
                 dispatch!(self.simd, dot(values, weights, qa))
@@ -361,24 +383,36 @@ impl Network {
     pub fn evaluate_board(&self, board: &Board) -> i32 {
         let mut acc = vec![0; 2 * self.hidden];
         self.refresh(board, &mut acc);
-        self.evaluate(&acc, board.side)
+        self.evaluate(&acc, board.side, board.occupied().count_ones())
     }
 
-    /// The file format: magic, version, hidden, qa, qb, then w1, b1, w2 as
-    /// little-endian `i16`, then b2 as `i64`.
+    /// The file format: magic, version, hidden, qa, qb, (version 2 only:
+    /// buckets,) then w1, b1, w2 as little-endian `i16`, then b2 as `i64`,
+    /// one per bucket. A single-output net is written as version 1, so
+    /// older engines still load it.
     /// (Files are written by trainer/train.py; this is for the tests.)
     #[cfg(test)]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
+        let version = if self.buckets == 1 {
+            VERSION_ONE_OUTPUT
+        } else {
+            VERSION_BUCKETS
+        };
+        out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&(self.hidden as u32).to_le_bytes());
         out.extend_from_slice(&self.qa.to_le_bytes());
         out.extend_from_slice(&self.qb.to_le_bytes());
+        if version == VERSION_BUCKETS {
+            out.extend_from_slice(&(self.buckets as u32).to_le_bytes());
+        }
         for v in self.w1.iter().chain(&self.b1).chain(&self.w2) {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        out.extend_from_slice(&self.b2.to_le_bytes());
+        for b in &self.b2 {
+            out.extend_from_slice(&b.to_le_bytes());
+        }
         out
     }
 
@@ -394,15 +428,27 @@ impl Network {
         }
         let u32_at = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
         let version = u32_at(take(4)?);
-        if version != VERSION {
+        if version != VERSION_ONE_OUTPUT && version != VERSION_BUCKETS {
             return Err(format!(
-                "network file version {version}, expected {VERSION}"
+                "network file version {version}, expected {VERSION_ONE_OUTPUT} or {VERSION_BUCKETS}"
             ));
         }
         let hidden = u32_at(take(4)?) as usize;
         let qa = u32_at(take(4)?) as i32;
         let qb = u32_at(take(4)?) as i32;
-        if hidden == 0 || hidden > 4096 || qa <= 0 || qa > i32::from(i16::MAX) || qb <= 0 {
+        let buckets = if version == VERSION_BUCKETS {
+            u32_at(take(4)?) as usize
+        } else {
+            1
+        };
+        if hidden == 0
+            || hidden > 4096
+            || qa <= 0
+            || qa > i32::from(i16::MAX)
+            || qb <= 0
+            || buckets == 0
+            || buckets > MAX_BUCKETS
+        {
             return Err("network file has a bad header".into());
         }
         let mut i16s = |n: usize| -> Result<Vec<i16>, String> {
@@ -415,24 +461,30 @@ impl Network {
         };
         let w1 = i16s(INPUTS * hidden)?;
         let b1 = i16s(hidden)?;
-        let w2 = i16s(2 * hidden)?;
-        let b2 = i64::from_le_bytes(take(8)?.try_into().unwrap());
+        let w2 = i16s(buckets * 2 * hidden)?;
+        let b2 = (0..buckets)
+            .map(|_| Ok(i64::from_le_bytes(take(8)?.try_into().unwrap())))
+            .collect::<Result<Vec<i64>, String>>()?;
         if take(1).is_ok() {
             return Err("network file is too long".into());
         }
-        Ok(Network::new(hidden, qa, qb, w1, b1, w2, b2))
+        Ok(Network::new(hidden, buckets, qa, qb, w1, b1, w2, b2))
     }
 
     /// A network from its parts, set up for this CPU.
+    #[allow(clippy::too_many_arguments)] // the parts of the file, in its order
     pub fn new(
         hidden: usize,
+        buckets: usize,
         qa: i32,
         qb: i32,
         w1: Vec<i16>,
         b1: Vec<i16>,
         w2: Vec<i16>,
-        b2: i64,
+        b2: Vec<i64>,
     ) -> Network {
+        assert_eq!(w2.len(), buckets * 2 * hidden, "output weights per bucket");
+        assert_eq!(b2.len(), buckets, "one output bias per bucket");
         // The largest a 32-bit lane can get: each lane adds up to
         // hidden / LANES products, each at most qa × the largest |output weight|.
         let largest_weight = w2
@@ -448,6 +500,7 @@ impl Network {
             qb,
             w1,
             b1,
+            buckets,
             w2,
             b2,
             simd: Simd::detect(),
@@ -474,6 +527,11 @@ pub mod tests {
 
     /// A network with random weights, small enough that no sum overflows.
     pub fn random_network(hidden: usize, seed: u64) -> Network {
+        random_bucketed_network(hidden, 1, seed)
+    }
+
+    /// The same, with `buckets` output layers.
+    pub fn random_bucketed_network(hidden: usize, buckets: usize, seed: u64) -> Network {
         let mut state = seed;
         let mut next = |range: i64| {
             let value;
@@ -482,8 +540,45 @@ pub mod tests {
         };
         let w1 = (0..INPUTS * hidden).map(|_| next(40)).collect();
         let b1 = (0..hidden).map(|_| next(100)).collect();
-        let w2 = (0..2 * hidden).map(|_| next(64)).collect();
-        Network::new(hidden, 255, 64, w1, b1, w2, i64::from(next(1000)))
+        let w2 = (0..buckets * 2 * hidden).map(|_| next(64)).collect();
+        let b2 = (0..buckets).map(|_| i64::from(next(1000))).collect();
+        Network::new(hidden, buckets, 255, 64, w1, b1, w2, b2)
+    }
+
+    #[test]
+    fn bucketed_file_round_trips_and_one_bucket_stays_version_1() {
+        let net = random_bucketed_network(8, 8, 1);
+        let bytes = net.to_bytes();
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
+        assert_eq!(Network::from_bytes(&bytes).unwrap(), net);
+        assert!(Network::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        let single = random_network(8, 1).to_bytes();
+        assert_eq!(u32::from_le_bytes(single[4..8].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn buckets_split_the_piece_counts_evenly() {
+        let net = random_bucketed_network(8, 8, 1);
+        let by_count: Vec<usize> = (2..=32).map(|n| net.bucket(n)).collect();
+        assert_eq!(by_count[..3], [0, 0, 0]); // 2, 3, 4 pieces
+        assert_eq!(by_count[3], 1); // 5 pieces
+        assert_eq!(by_count[27..], [7, 7, 7, 7]); // 29..=32 pieces
+        assert_eq!(random_network(8, 1).bucket(32), 0);
+        assert_eq!(random_network(8, 1).bucket(2), 0);
+    }
+
+    /// Each bucket uses its own output layer: changing one bucket's weights
+    /// changes only positions with that many pieces.
+    #[test]
+    fn each_bucket_has_its_own_output() {
+        let net = random_bucketed_network(16, 8, 7);
+        let start = Board::starting_position(); // 32 pieces: bucket 7
+        let ending = Board::from_fen("8/5k2/8/3p4/8/2N5/1K6/8 w - - 0 1").unwrap(); // 4: bucket 0
+        let mut changed = net.clone();
+        changed.w2[..2 * 16].iter_mut().for_each(|w| *w = -*w); // bucket 0 only
+        changed.b2[0] += 1000 * 255 * 64;
+        assert_eq!(changed.evaluate_board(&start), net.evaluate_board(&start));
+        assert_ne!(changed.evaluate_board(&ending), net.evaluate_board(&ending));
     }
 
     #[test]
@@ -511,6 +606,7 @@ pub mod tests {
                 .for_each(|w| *w = i16::MAX);
             reference = Network::new(
                 hidden,
+                1,
                 reference.qa,
                 reference.qb,
                 reference.w1,
@@ -545,9 +641,10 @@ pub mod tests {
                         exact.refresh(&child, &mut fresh);
                         assert_eq!(child_acc, fresh, "{simd:?}, after {}", child.to_fen());
                         for side in [Color::White, Color::Black] {
+                            let pieces = child.occupied().count_ones();
                             assert_eq!(
-                                net.evaluate(&child_acc, side),
-                                exact.evaluate(&fresh, side),
+                                net.evaluate(&child_acc, side, pieces),
+                                exact.evaluate(&fresh, side, pieces),
                                 "{simd:?}, {}",
                                 child.to_fen()
                             );
@@ -563,11 +660,20 @@ pub mod tests {
     fn a_sum_that_could_overflow_32_bits_uses_64() {
         let mut net = random_network(1024, 1);
         net.w2.iter_mut().for_each(|w| *w = i16::MAX);
-        let net = Network::new(1024, i32::from(i16::MAX), 64, net.w1, net.b1, net.w2, 0);
+        let net = Network::new(
+            1024,
+            1,
+            i32::from(i16::MAX),
+            64,
+            net.w1,
+            net.b1,
+            net.w2,
+            vec![0],
+        );
         assert!(!net.dot_fits_i32);
         let acc = vec![i16::MAX; 2048];
         // 2 × 1024 × 32767 × 32767 / (32767 × 64): exact, no wrap-around.
-        assert_eq!(net.evaluate(&acc, Color::White), 2 * 1024 * 32767 / 64);
+        assert_eq!(net.evaluate(&acc, Color::White, 32), 2 * 1024 * 32767 / 64);
     }
 
     #[test]
