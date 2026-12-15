@@ -8,7 +8,8 @@
 //! - `quiescence` resolves captures at the leaves so the evaluation is never
 //!   taken in the middle of an exchange.
 //! - Moves are ordered: TT move, captures (MVV-LVA), queen promotions,
-//!   killer moves, then quiet moves by history score.
+//!   killer moves, then quiet moves by history score: how often the move
+//!   caused a cutoff, in general and as a reply to the move just before it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use crate::piece::Piece;
 use crate::piece::{Color, PieceType};
 use crate::strength::Strength;
 use crate::time::{self, Limits, TimeBudget};
-use crate::tt::{Bound, TranspositionTable};
+use crate::tt::{Bound, Entry, TranspositionTable};
 
 // ---------------------------------------------------------------------------
 // Tuning parameters
@@ -50,13 +51,31 @@ const ORDER_PIECE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 0];
 /// origin: derived — from ORDER_PIECE_VALUE.
 const SEE_VALUE: [i32; 6] = [100, 320, 330, 500, 950, 100_000];
 /// Captures that lose material by SEE are tried after every quiet move.
-/// origin: derived — below any history score (which can't go negative).
+/// origin: derived — below any history score: at worst
+/// -(HISTORY_LIMIT + REPLY_HISTORY_LIMIT) = -78,000, while a losing capture
+/// gets at most -100,000 + 10 × 950.
 const ORDER_LOSING_CAPTURE: i32 = -100_000;
 
-/// History scores are halved once any of them grows past this, keeping them
-/// below the killer-move priority.
+/// History scores approach this (or minus this) and never pass it (see
+/// `nudge`), keeping them below the killer-move priority.
 /// origin: derived — must stay below ORDER_KILLERS (79,000).
 const HISTORY_LIMIT: i32 = 50_000;
+
+/// Reply-history scores approach this and never pass it (see `nudge`).
+/// origin: derived — added to a history score (at most HISTORY_LIMIT), the sum
+/// must stay below ORDER_KILLERS (79,000), and it must fit in an `i16`.
+const REPLY_HISTORY_LIMIT: i32 = 28_000;
+/// Rows of the reply table: the previous move as (piece with colour, to).
+/// origin: derived — 12 pieces × 64 squares.
+const PREVIOUS_MOVES: usize = 12 * 64;
+/// Columns: the reply as (piece, to). Its colour is always the opposite of the
+/// previous move's, so it needs no index of its own.
+/// origin: derived — 6 pieces × 64 squares.
+const REPLIES: usize = 6 * 64;
+/// When a quiet move causes a cutoff, at most this many quiet moves tried
+/// before it are marked down.
+/// origin: guess — cutoffs this late are rare, and it keeps the list small.
+const MAX_FAILED_QUIETS: usize = 32;
 
 /// How often (in nodes) to check the clock and the stop flag.
 /// origin: guess — a common choice; a power of two so the check is a mask.
@@ -69,13 +88,18 @@ const CHECK_INTERVAL: u64 = 2048;
 // origin: guess (MAX_PLY). INFINITY and MATE: guess — chosen far above any
 // real evaluation, with room below MATE for MAX_PLY mate distances.
 /// Null-move pruning: how many plies shallower the search after a null move
-/// is than a normal reply would be.
+/// is than a normal reply would be, near the leaves.
 /// origin: copied — R = 2, the reduction Donninger recommended ("Null Move and
 /// Deep Search", ICCA Journal, 1993). To be tuned by SPRT.
 const NULL_MOVE_REDUCTION: i32 = 2;
+/// One more ply for every this many plies of depth: the deeper the search, the
+/// more a free move that still doesn't help the opponent says.
+/// origin: guess. To be tuned by SPRT.
+const NULL_MOVE_DEPTH_DIVISOR: i32 = 4;
 /// Only try a null move when the reduced search still reaches depth 0 or more
 /// (`depth - 1 - R >= 0`); below that it would only be a quiescence search.
-/// origin: derived — from NULL_MOVE_REDUCTION.
+/// origin: derived — from NULL_MOVE_REDUCTION. (Deeper, the extra reduction
+/// grows more slowly than the depth, so it stays at 0 or more.)
 const NULL_MOVE_MIN_DEPTH: i32 = NULL_MOVE_REDUCTION + 1;
 
 /// Reverse futility pruning: at depth `d`, a node whose static evaluation is
@@ -114,13 +138,33 @@ const ASPIRATION_MIN_DEPTH: i32 = 4;
 /// best-scoring quiet moves) always get the full depth.
 /// origin: guess. To be tuned by SPRT.
 const LMR_FULL_DEPTH_MOVES: usize = 3;
-/// How many plies shallower a late move is searched at first.
-/// origin: guess — the smallest reduction. To be tuned by SPRT.
-const LMR_REDUCTION: i32 = 1;
-/// Only reduce when the reduced search still has a ply of its own left:
-/// `depth - 1 - LMR_REDUCTION >= 1`.
-/// origin: derived — from LMR_REDUCTION.
-const LMR_MIN_DEPTH: i32 = LMR_REDUCTION + 2;
+/// How many plies shallower a late move is searched at first: at least 1, and
+/// `ln(depth) × ln(move number) / LMR_DIVISOR`. The logarithms make it grow
+/// with both, but ever more slowly: the 40th move isn't twice as hopeless as
+/// the 20th.
+/// origin: algorithm (the log × log shape is a widely used one); guess (the
+/// divisor, which gives 2 plies at depth 6, move 10). To be tuned by SPRT.
+const LMR_DIVISOR: f64 = 2.0;
+/// Depths and move numbers from here on share the table's last entry.
+/// origin: guess — logarithms barely grow past it.
+const LMR_TABLE_SIZE: usize = 64;
+/// Only reduce when the reduced search still has a ply of its own left, even
+/// with the smallest reduction: `depth - 1 - 1 >= 1`.
+/// origin: derived.
+const LMR_MIN_DEPTH: i32 = 3;
+
+/// Singular extension: from this depth on, check whether the hash move is the
+/// only good one, and if so search it one ply deeper.
+/// origin: guess — the check costs a search of its own, so only where the
+/// subtree is big enough to pay for it. To be tuned by SPRT.
+const SINGULAR_MIN_DEPTH: i32 = 8;
+/// The hash entry's search may be at most this much shallower than ours.
+/// origin: guess. To be tuned by SPRT.
+const SINGULAR_MAX_DEPTH_GAP: i32 = 3;
+/// "The only good one": every other move scores at least this many centipawns
+/// per ply of depth worse.
+/// origin: guess. To be tuned by SPRT.
+const SINGULAR_MARGIN: i32 = 2;
 
 pub const MAX_PLY: usize = 128;
 pub const INFINITY: i32 = 32_000;
@@ -148,8 +192,23 @@ pub struct Searcher {
     /// `null_moves[ply]`: the move made at `ply` on the current line is a null
     /// move. Stops two null moves in a row.
     null_moves: [bool; MAX_PLY],
-    /// Cutoff counts for quiet moves, indexed `[from][to]`.
+    /// How well quiet moves have done, indexed `[from][to]`: up for causing a
+    /// cutoff, down for being tried before the move that did.
     history: Box<[[i32; 64]; 64]>,
+    /// The same, but for a quiet move as a reply to the move before it:
+    /// `[previous move][reply]` (see PREVIOUS_MOVES and REPLIES).
+    reply_history: Vec<[i16; REPLIES]>,
+    /// `excluded[ply]`: the move left out of the search at `ply`, to see how
+    /// good the others are (see SINGULAR_MIN_DEPTH).
+    excluded: [Option<Move>; MAX_PLY],
+    /// `static_evals[ply]`: the static evaluation at `ply` on the current line,
+    /// `None` when in check there.
+    static_evals: [Option<i32>; MAX_PLY],
+    /// Late move reductions, `[depth][move number]` (see LMR_DIVISOR).
+    reductions: Box<[[u8; LMR_TABLE_SIZE]; LMR_TABLE_SIZE]>,
+    /// `played[ply]`: the move made at `ply` on the current line, as a row of
+    /// `reply_history`. `None` for a null move, which has no piece.
+    played: [Option<usize>; MAX_PLY],
     /// Triangular principal-variation table: `pv[ply]` is the best line from `ply`.
     pv: Vec<Vec<Move>>,
     /// Hashes of every position from the game start up to the current node's
@@ -159,6 +218,8 @@ pub struct Searcher {
     root_filter: Vec<Move>,
     nodes: u64,
     seldepth: usize,
+    /// The current iteration's depth.
+    root_depth: i32,
     /// Set from outside (the UCI thread) to abort the search.
     stop_signal: Arc<AtomicBool>,
     stopped: bool,
@@ -202,11 +263,17 @@ impl Searcher {
             killers: [[None; 2]; MAX_PLY],
             null_moves: [false; MAX_PLY],
             history: Box::new([[0; 64]; 64]),
+            reply_history: vec![[0; REPLIES]; PREVIOUS_MOVES],
+            excluded: [None; MAX_PLY],
+            static_evals: [None; MAX_PLY],
+            reductions: Box::new(reduction_table()),
+            played: [None; MAX_PLY],
             pv: (0..=MAX_PLY).map(|_| Vec::with_capacity(MAX_PLY)).collect(),
             path: Vec::new(),
             root_filter: Vec::new(),
             nodes: 0,
             seldepth: 0,
+            root_depth: 0,
             stop_signal,
             stopped: false,
             finishing_depth_one: false,
@@ -317,6 +384,7 @@ impl Searcher {
     /// helper threads, whose table the main thread clears once for all.
     pub fn forget_game(&mut self) {
         *self.history = [[0; 64]; 64];
+        self.reply_history.fill([0; REPLIES]);
         self.killers = [[None; 2]; MAX_PLY];
         self.noise_seed = random_seed();
     }
@@ -344,6 +412,9 @@ impl Searcher {
         self.stopped = false;
         self.killers = [[None; 2]; MAX_PLY];
         self.age_history();
+        for score in self.reply_history.iter_mut().flatten() {
+            *score /= 2;
+        }
         self.path.clear();
         self.path.extend_from_slice(game_history);
 
@@ -393,6 +464,7 @@ impl Searcher {
             let iteration_start = self.start.elapsed();
             let nodes_before = self.nodes;
             self.seldepth = 0;
+            self.root_depth = depth;
             // Aspiration window: search a narrow window around the last score.
             // If the score falls outside it, widen that side and search again,
             // twice as wide each time.
@@ -514,16 +586,13 @@ impl Searcher {
             return self.quiescence(board, alpha, beta, ply);
         }
 
-        let tt_entry = self.tt.probe(board.hash);
+        // With a move left out this isn't the position the table knows, so
+        // neither read its result nor store ours.
+        let excluded = self.excluded[ply];
+        let tt_entry = self.tt.probe(board.hash).filter(|_| excluded.is_none());
         let tt_move = tt_entry.and_then(|e| e.best_move);
-        if let Some(entry) = tt_entry.filter(|e| !is_root && e.depth >= depth) {
-            let score = score_from_tt(entry.score, ply);
-            let usable = match entry.bound {
-                Bound::Exact => true,
-                Bound::Lower => score >= beta,
-                Bound::Upper => score <= alpha,
-            };
-            if usable {
+        if let Some(entry) = tt_entry.filter(|_| !is_root) {
+            if let Some(score) = usable_score(&entry, depth, alpha, beta, ply) {
                 return score;
             }
         }
@@ -538,14 +607,22 @@ impl Searcher {
         } else {
             self.evaluate(board, ply)
         };
+        self.static_evals[ply] = (!in_check).then_some(static_eval);
+        // Whether our position got better since our last move. If so, a score
+        // above beta is easier to believe; if not, late moves are less likely
+        // to save us.
+        let improving = !in_check
+            && ply >= 2
+            && self.static_evals[ply - 2].is_some_and(|before| static_eval > before);
 
         // Reverse futility pruning: near the leaves, if we're so far above beta
         // that even losing a margin per remaining ply keeps us there, stop.
+        // One margin less when improving.
         if zero_window
             && !in_check
             && depth <= RFP_MAX_DEPTH
             && beta.abs() < MATE_BOUND
-            && static_eval - RFP_MARGIN * depth >= beta
+            && static_eval - RFP_MARGIN * (depth - i32::from(improving)) >= beta
         {
             return static_eval;
         }
@@ -557,6 +634,7 @@ impl Searcher {
         // left, where being forced to move can be the problem (zugzwang).
         if zero_window
             && !in_check
+            && excluded.is_none()
             && depth >= NULL_MOVE_MIN_DEPTH
             && !self.null_move_at(ply.wrapping_sub(1))
             && beta.abs() < MATE_BOUND
@@ -568,9 +646,10 @@ impl Searcher {
             let squares = board.grid; // a null move moves no piece
             self.update_accumulators(&squares, board, ply);
             self.null_moves[ply] = true;
+            self.played[ply] = None;
             let score = -self.negamax(
                 board,
-                depth - 1 - NULL_MOVE_REDUCTION,
+                depth - 1 - NULL_MOVE_REDUCTION - depth / NULL_MOVE_DEPTH_DIVISOR,
                 -beta,
                 -beta + 1,
                 ply + 1,
@@ -587,6 +666,17 @@ impl Searcher {
             }
         }
 
+        // Not in check, where the line is a ply deeper already: both together
+        // would never let a series of checks come to an end.
+        let singular = if in_check {
+            None
+        } else {
+            self.singular_move(board, tt_entry, depth, ply)
+        };
+        if self.stopped {
+            return 0;
+        }
+
         let mut moves = generate_pseudo_legal_moves(board);
         let mut scores = [0; MAX_MOVES];
         for (score, &m) in scores.iter_mut().zip(moves.iter()) {
@@ -598,10 +688,16 @@ impl Searcher {
         let mut best_move = None;
         let mut legal_moves = 0;
         let mut quiets_tried = 0;
+        // The quiet moves searched so far, for `record_quiet_cutoff`.
+        let mut failed_quiets = [Move::new(0, 0, MoveFlag::Quiet); MAX_FAILED_QUIETS];
+        let mut failed = 0;
 
         for i in 0..moves.len() {
             pick_next(&mut moves, &mut scores, i);
             let m = moves[i];
+            if Some(m) == excluded {
+                continue;
+            }
             if is_root && !self.root_filter.is_empty() && !self.root_filter.contains(&m) {
                 continue;
             }
@@ -616,20 +712,21 @@ impl Searcher {
                 board.unmake(m, undo);
                 continue;
             }
-            self.update_accumulators(&parent_squares, board, ply);
             legal_moves += 1;
             // Whether the move gives check: the side now to move is in check.
             let checks = crate::movegen::in_check(board, board.side);
 
             // Late move pruning: near the leaves, once enough quiet moves have
             // been tried, the rest (ordered last for a reason) are skipped.
+            // Half as many when not improving.
             if zero_window
                 && !in_check
                 && quiet
                 && !checks
                 && depth <= LMP_MAX_DEPTH
                 && best_score > -MATE_BOUND
-                && quiets_tried >= LMP_QUIETS_PER_DEPTH * depth as usize
+                && quiets_tried
+                    >= LMP_QUIETS_PER_DEPTH * depth as usize / if improving { 1 } else { 2 }
             {
                 board.unmake(m, undo);
                 continue;
@@ -654,9 +751,15 @@ impl Searcher {
                 continue;
             }
 
+            // Only now that the move is really searched: the pruned ones above
+            // never need their evaluation.
+            self.update_accumulators(&parent_squares, board, ply);
             self.path.push(parent_hash);
+            self.played[ply] = previous_move_index(&parent_squares, m);
             let score = if legal_moves == 1 {
-                -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                // The hash move comes first, so only the first can be singular.
+                let extension = i32::from(Some(m) == singular);
+                -self.negamax(board, depth - 1 + extension, -beta, -alpha, ply + 1)
             } else {
                 // Late move reduction: a quiet move this late in the ordering
                 // rarely beats alpha, so try it shallower first. Not for
@@ -669,13 +772,13 @@ impl Searcher {
                     && !checks;
                 let mut probe = alpha + 1;
                 if reduce {
-                    probe = -self.negamax(
-                        board,
-                        depth - 1 - LMR_REDUCTION,
-                        -alpha - 1,
-                        -alpha,
-                        ply + 1,
-                    );
+                    let row = (depth as usize).min(LMR_TABLE_SIZE - 1);
+                    let column = legal_moves.min(LMR_TABLE_SIZE - 1);
+                    // Leave the reduced search a ply of its own.
+                    let reduction = (self.reductions[row][column] as i32 + i32::from(!improving))
+                        .min(depth - 2);
+                    probe =
+                        -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1);
                 }
                 // Zero-window search: just prove the move is no better than
                 // alpha. Skipped if the reduced search already did.
@@ -704,23 +807,24 @@ impl Searcher {
             }
             if score >= beta {
                 if quiet {
-                    self.record_quiet_cutoff(m, depth, ply);
+                    self.record_quiet_cutoff(board, m, &failed_quiets[..failed], depth, ply);
                 }
                 break;
             }
+            if quiet && failed < MAX_FAILED_QUIETS {
+                failed_quiets[failed] = m;
+                failed += 1;
+            }
         }
 
+        if excluded.is_some() {
+            // `alpha` when there's no other move at all: none is good enough.
+            return if legal_moves == 0 { alpha } else { best_score };
+        }
         if legal_moves == 0 {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
-        let bound = if best_score >= beta {
-            Bound::Lower
-        } else if best_score > original_alpha {
-            Bound::Exact
-        } else {
-            Bound::Upper
-        };
         // With `go searchmoves` the root's result covers only the listed moves,
         // so a later search mustn't take it for the position's real score.
         if is_root && !self.root_filter.is_empty() {
@@ -730,10 +834,41 @@ impl Searcher {
             board.hash,
             depth,
             score_to_tt(best_score, ply),
-            bound,
+            bound_of(best_score, original_alpha, beta),
             best_move,
         );
         best_score
+    }
+
+    /// The hash move, if a shallower search says every other move is clearly
+    /// worse: the whole line hangs on it, so it's worth a closer look.
+    fn singular_move(
+        &mut self,
+        board: &mut Board,
+        tt_entry: Option<Entry>,
+        depth: i32,
+        ply: usize,
+    ) -> Option<Move> {
+        // Past twice the iteration's depth no more extensions, so that a long
+        // forced line can't make the search explode.
+        if ply == 0 || depth < SINGULAR_MIN_DEPTH || ply as i32 >= 2 * self.root_depth {
+            return None;
+        }
+        let entry = tt_entry?;
+        let m = entry.best_move?;
+        // The hash score must be a real one or a minimum: a maximum doesn't say
+        // that the move is any good.
+        if entry.bound == Bound::Upper
+            || entry.depth < depth - SINGULAR_MAX_DEPTH_GAP
+            || entry.score.abs() >= MATE_BOUND
+        {
+            return None;
+        }
+        let target = entry.score - SINGULAR_MARGIN * depth;
+        self.excluded[ply] = Some(m);
+        let score = self.negamax(board, (depth - 1) / 2, target - 1, target, ply);
+        self.excluded[ply] = None;
+        (score < target).then_some(m)
     }
 
     /// Searches captures and promotions only (all moves when in check) until the
@@ -751,6 +886,16 @@ impl Searcher {
             return self.evaluate(board, ply);
         }
 
+        // The result of any earlier search of this position will do: it looked
+        // at least as far as this one would.
+        let tt_entry = self.tt.probe(board.hash);
+        let tt_move = tt_entry.and_then(|e| e.best_move);
+        if let Some(score) = tt_entry.and_then(|e| usable_score(&e, 0, alpha, beta, ply)) {
+            return score;
+        }
+
+        let original_alpha = alpha;
+        let mut best_move = None;
         let in_check = in_check(board, board.side);
         let mut best_score = if in_check {
             -MATE + ply as i32
@@ -770,7 +915,7 @@ impl Searcher {
         }
         let mut scores = [0; MAX_MOVES];
         for (score, &m) in scores.iter_mut().zip(moves.iter()) {
-            *score = self.order_score(board, m, None, ply);
+            *score = self.order_score(board, m, tt_move, ply);
         }
 
         for i in 0..moves.len() {
@@ -796,6 +941,7 @@ impl Searcher {
                 continue;
             }
             self.update_accumulators(&parent_squares, board, ply);
+            self.played[ply] = previous_move_index(&parent_squares, moves[i]);
             let score = -self.quiescence(board, -beta, -alpha, ply + 1);
             board.unmake(moves[i], undo);
             if self.stopped {
@@ -803,6 +949,7 @@ impl Searcher {
             }
             if score > best_score {
                 best_score = score;
+                best_move = Some(moves[i]);
             }
             if score > alpha {
                 alpha = score;
@@ -811,6 +958,12 @@ impl Searcher {
                 break;
             }
         }
+        self.tt.store_shallow(
+            board.hash,
+            score_to_tt(best_score, ply),
+            bound_of(best_score, original_alpha, beta),
+            best_move,
+        );
         best_score
     }
 
@@ -884,19 +1037,47 @@ impl Searcher {
         if let Some(slot) = self.killers[ply].iter().position(|&k| k == Some(m)) {
             return ORDER_KILLERS[slot];
         }
-        self.history[m.from()][m.to()]
+        let as_reply = self
+            .reply_slot(board, m, ply)
+            .map_or(0, |(row, column)| self.reply_history[row][column] as i32);
+        self.history[m.from()][m.to()] + as_reply
     }
 
-    fn record_quiet_cutoff(&mut self, m: Move, depth: i32, ply: usize) {
+    /// Where `reply_history` keeps `m`, played at `ply` on `board`. `None` at
+    /// the root and after a null move, where there's no move to reply to.
+    fn reply_slot(&self, board: &Board, m: Move, ply: usize) -> Option<(usize, usize)> {
+        let row = self.played[ply.checked_sub(1)?]?;
+        let piece = board.grid[m.from()]?;
+        Some((row, piece.kind.index() * 64 + m.to()))
+    }
+
+    /// Rewards a quiet move that caused a beta cutoff, and marks down the ones
+    /// tried before it without success. `board` is the position before the move.
+    fn record_quiet_cutoff(
+        &mut self,
+        board: &Board,
+        m: Move,
+        failed: &[Move],
+        depth: i32,
+        ply: usize,
+    ) {
         let killers = &mut self.killers[ply];
         if killers[0] != Some(m) {
             killers[1] = killers[0];
             killers[0] = Some(m);
         }
-        let entry = &mut self.history[m.from()][m.to()];
-        *entry += depth * depth;
-        if *entry > HISTORY_LIMIT {
-            self.age_history();
+        self.adjust_history(board, m, depth * depth, ply);
+        for &other in failed {
+            self.adjust_history(board, other, -depth * depth, ply);
+        }
+    }
+
+    fn adjust_history(&mut self, board: &Board, m: Move, bonus: i32, ply: usize) {
+        let general = &mut self.history[m.from()][m.to()];
+        *general = nudge(*general, bonus, HISTORY_LIMIT);
+        if let Some((row, column)) = self.reply_slot(board, m, ply) {
+            let reply = &mut self.reply_history[row][column];
+            *reply = nudge(*reply as i32, bonus, REPLY_HISTORY_LIMIT) as i16;
         }
     }
 
@@ -912,6 +1093,30 @@ impl Searcher {
         line.push(m);
         line.extend_from_slice(&tail[0]);
     }
+}
+
+fn reduction_table() -> [[u8; LMR_TABLE_SIZE]; LMR_TABLE_SIZE] {
+    std::array::from_fn(|depth| {
+        std::array::from_fn(|number| {
+            let logs = (depth.max(1) as f64).ln() * (number.max(1) as f64).ln();
+            (logs / LMR_DIVISOR).max(1.0) as u8
+        })
+    })
+}
+
+/// The row of `reply_history` for `m`, given the squares before it was played.
+fn previous_move_index(squares: &[Option<Piece>; 64], m: Move) -> Option<usize> {
+    let piece = squares[m.from()]?;
+    Some((piece.color.index() * 6 + piece.kind.index()) * 64 + m.to())
+}
+
+/// Moves a history score up or down by `bonus`, less the closer it already is
+/// to the limit on that side. It can then never pass the limit, so the tables
+/// don't have to be halved in the middle of a search.
+/// origin: algorithm — exponential approach to a limit.
+fn nudge(score: i32, bonus: i32, limit: i32) -> i32 {
+    let bonus = bonus.clamp(-limit, limit);
+    score + bonus - score * bonus.abs() / limit
 }
 
 /// Moves the highest-scored remaining move to `index` (lazy selection sort: a
@@ -936,6 +1141,29 @@ fn has_pieces(board: &Board, side: Color) -> bool {
     ]
     .iter()
     .any(|&kind| p[kind.index()] != 0)
+}
+
+/// The score in `entry`, if its search was deep enough and it settles a node
+/// with this window without searching.
+fn usable_score(entry: &Entry, depth: i32, alpha: i32, beta: i32, ply: usize) -> Option<i32> {
+    let score = score_from_tt(entry.score, ply);
+    let settles = match entry.bound {
+        Bound::Exact => true,
+        Bound::Lower => score >= beta,
+        Bound::Upper => score <= alpha,
+    };
+    (entry.depth >= depth && settles).then_some(score)
+}
+
+/// What a finished search of the window `alpha..beta` says about the real score.
+fn bound_of(score: i32, alpha: i32, beta: i32) -> Bound {
+    if score >= beta {
+        Bound::Lower
+    } else if score > alpha {
+        Bound::Exact
+    } else {
+        Bound::Upper
+    }
 }
 
 /// Mate scores are stored relative to the node (not the root), so they stay
@@ -1045,6 +1273,34 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_only_good_move() {
+        // White's queen is attacked, and taking the rook is mate: nothing else
+        // comes close.
+        let fen = "3r2k1/5ppp/8/8/8/8/3Q1PPP/6K1 w - - 0 1";
+        let mut board = Board::from_fen(fen).unwrap();
+        let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        searcher.root_depth = SINGULAR_MIN_DEPTH;
+        let moves = legal_moves(&board);
+        let find = |name: &str| *moves.iter().find(|m| m.to_string() == name).unwrap();
+        let mut singular = |name: &str, score: i32| {
+            let entry = Entry {
+                key: board.hash,
+                best_move: Some(find(name)),
+                score,
+                depth: SINGULAR_MIN_DEPTH,
+                bound: Bound::Exact,
+            };
+            let found = searcher.singular_move(&mut board, Some(entry), SINGULAR_MIN_DEPTH, 1);
+            assert!(searcher.excluded.iter().all(Option::is_none));
+            found
+        };
+        assert_eq!(singular("d2d8", 900), Some(find("d2d8")));
+        // A quiet king move with the same score isn't the only good one: the
+        // capture is at least as good.
+        assert_eq!(singular("g1f1", -900), None);
+    }
+
+    #[test]
     fn detects_repetition() {
         let mut board = Board::starting_position();
         let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
@@ -1094,6 +1350,71 @@ mod tests {
         let best = searcher.search(&board, &[], &Limits::default(), |r| depths.push(r.depth));
         assert_eq!(best.unwrap().to_string(), "a1a8");
         assert_eq!(depths, [1]);
+    }
+
+    #[test]
+    fn later_and_deeper_moves_are_reduced_more() {
+        let table = reduction_table();
+        assert_eq!(table[LMR_MIN_DEPTH as usize][LMR_FULL_DEPTH_MOVES + 1], 1);
+        assert_eq!(table[6][10], 2);
+        for depth in 1..LMR_TABLE_SIZE {
+            for number in 1..LMR_TABLE_SIZE {
+                assert!(table[depth][number] >= table[depth - 1][number]);
+                assert!(table[depth][number] >= table[depth][number - 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn history_approaches_its_limits_and_never_passes_them() {
+        for limit in [HISTORY_LIMIT, REPLY_HISTORY_LIMIT] {
+            assert_eq!(nudge(0, 9, limit), 9);
+            for sign in [1, -1] {
+                let mut score = -sign * limit;
+                for bonus in [1, 100, 128 * 128, i16::MAX as i32].repeat(1000) {
+                    let next = nudge(score, sign * bonus, limit);
+                    assert!((next - score) * sign >= 0 && next.abs() <= limit);
+                    score = next;
+                }
+                assert_eq!(score, sign * limit);
+            }
+        }
+        // Quiet moves must stay between the killers and the losing captures.
+        const { assert!(HISTORY_LIMIT + REPLY_HISTORY_LIMIT < ORDER_KILLERS[1]) };
+        const { assert!(ORDER_LOSING_CAPTURE + 9_500 < -HISTORY_LIMIT - REPLY_HISTORY_LIMIT) };
+        const { assert!(REPLY_HISTORY_LIMIT <= i16::MAX as i32) };
+    }
+
+    #[test]
+    fn a_reply_is_only_rewarded_after_the_same_move() {
+        let mut searcher = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        let mut board = Board::from_fen(crate::board::START_FEN).unwrap();
+        let find = |board: &Board, name: &str| {
+            let moves = legal_moves(board);
+            *moves.iter().find(|m| m.to_string() == name).unwrap()
+        };
+        // After 1. e4, the reply Nf6 causes a cutoff.
+        let e4 = find(&board, "e2e4");
+        let after_e4 = previous_move_index(&board.grid, e4);
+        let after_d4 = previous_move_index(&board.grid, find(&board, "d2d4"));
+        board.make(e4);
+        let knight = find(&board, "g8f6");
+        searcher.played[0] = after_e4;
+        let pawn = find(&board, "a7a6");
+        searcher.record_quiet_cutoff(&board, knight, &[pawn], 5, 1);
+        searcher.killers[1] = [None; 2];
+        // The move tried before it goes down by as much.
+        assert_eq!(searcher.order_score(&board, pawn, None, 1), -50);
+
+        // Both tables count after 1. e4, only the general one otherwise.
+        assert_eq!(searcher.order_score(&board, knight, None, 1), 50);
+        for previous in [after_d4, None] {
+            searcher.played[0] = previous;
+            assert_eq!(searcher.order_score(&board, knight, None, 1), 25);
+        }
+        searcher.forget_game();
+        searcher.played[0] = after_e4;
+        assert_eq!(searcher.order_score(&board, knight, None, 1), 0);
     }
 
     #[test]
