@@ -12,7 +12,7 @@ Ground rules:
   [docs/ORIGINS.md](docs/ORIGINS.md)). Copied values get replaced by tuned or
   derived ones over time.
 
-Order: 0 → 1 → 2 → 3 → 4 → 5. Each step's tools feed the next.
+Order: 0 → 1 → 2 → 3 → 4 → 5 → 6. Each step's tools feed the next.
 
 ## 0. SPRT script
 
@@ -185,6 +185,40 @@ borrowed library.
 - [ ] Cheaper first use: let fastchess adjudicate games with tablebases to
   speed up SPRT matches. No engine code needed.
 
+## 6. After 0.2.0: towards 3000 (agreed 2026-12-14)
+
+0.2.0 is about 2841 ± 23 on the CCRL Blitz scale ([docs/ELO.md](docs/ELO.md)).
+In this order, each step SPRT-tested; fine-tuning comes last.
+
+- [ ] **Merge `search-v2`** (passed as a whole: +163 at 8+0.08, +161 at
+  40+0.4), after its one-step SPRTs show what each part adds.
+- [ ] **Faster data generation**, before the big run:
+  - [ ] Adjudication in `datagen`: end a game once the result is clear
+    (both sides' scores agree it's won or dead drawn), instead of playing to
+    mate or move 400. Measure the speed-up on existing data first.
+  - [ ] Fewer nodes a move (2,500 instead of 5,000)? Only if a small A/B
+    test (same net trained on each) shows the cheaper data is as good.
+  - [ ] More cores: the main VM at 13 OCPUs, perhaps the free ARM VM.
+- [ ] **About 1 billion positions** (~10 million games) from current
+  `master`, in compressed chunks of ~100M. Train early nets on the first
+  ~300M while the rest is generated, to check that more data pays.
+- [ ] **Trainer for big data:** read training data from disk in chunks
+  (it won't fit in memory), save and resume (Colab sessions end), a learning
+  rate that drops in steps, stop when validation stops improving.
+- [ ] **Bigger nets, as a ladder:** 256, 512 and 1024 hidden on the same
+  data, each SPRT against the current net at a time control. Bigger is slower
+  per position, so only a match shows which size wins.
+- [ ] **King buckets** (input weights chosen by the own king's square) and
+  **output buckets** (by material; net v2.1 tried them: +16 at STC).
+- [ ] **Search additions**, one SPRT each: correction history (correct the
+  evaluation where it tends to be wrong, e.g. by pawn structure), capture
+  history, continuation history over 2–4 plies, ProbCut, internal iterative
+  reductions, razoring, mate-distance pruning.
+- [ ] **SPSA tuning** of the search constants still tagged
+  `origin: guess`, once the search stops changing.
+- [ ] **Re-measure** on CCRL Blitz with the same five opponents and method
+  ([docs/ELO-METHOD.md](docs/ELO-METHOD.md)). Goal: 3000.
+
 ## Also: UCI completeness
 
 Things GUIs and users expect from a standard engine. None blocks normal use;
@@ -200,3 +234,5 @@ first.
   each root move outside the previous best lines.
 - [x] **`Clear Hash`** button: empties the transposition table without a new game.
 - [x] **`go mate <n>`** and **`go searchmoves <moves>`**.
+- [ ] **Chess960** (`UCI_Chess960`): castling written as king-takes-rook,
+  random back ranks. Rating lists run Chess960 lists too.
