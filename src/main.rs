@@ -2,7 +2,6 @@ mod bench;
 mod bitboard;
 mod board;
 mod datagen;
-mod eval;
 mod movegen;
 mod moves;
 mod nnue;

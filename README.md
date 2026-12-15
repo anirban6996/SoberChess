@@ -72,7 +72,7 @@ Add `target/release/sober-chess` as a UCI engine in
 | `setoption name Clear Hash` | Empty the transposition table (what earlier searches found) without starting a new game |
 | `setoption name Move Overhead value <ms>` | Time kept in reserve on every move for GUI or network delay, 0–5000 ms (default 30). Raise it if the engine ever loses on time |
 | `setoption name UCI_LimitStrength value true` + `setoption name UCI_Elo value <elo>` | Ask for a rating instead of a level; overrides Skill Level while on |
-| `setoption name EvalFile value <path>` | The neural network (NNUE) file to evaluate with, made by `trainer/train.py`. Default `sober.nnue`, looked for in the working folder, then next to the engine; release archives include it (net v2.0, CC0: [docs/NNUE-V2.0.md](docs/NNUE-V2.0.md)). Empty, or no such file: the hand-written evaluation, about 300 Elo weaker |
+| `setoption name EvalFile value <path>` | A different neural network (NNUE) file, made by `trainer/train.py`. Default `sober.nnue`, looked for in the working folder, then next to the engine; if there is none, the net built into the engine (net v2.0, CC0: [docs/NNUE-V2.0.md](docs/NNUE-V2.0.md)). Empty: the built-in net |
 | `position startpos\|fen <fen> [moves ...]` | |
 | `go wtime/btime/winc/binc/movestogo` | Normal timed games |
 | `go mate <n>` | Look for a mate in at most n moves (searches 2n plies) |
@@ -101,7 +101,7 @@ Add `target/release/sober-chess` as a UCI engine in
 | --- | --- |
 | `src/board.rs` | 64-square board (`0` = a8, `63` = h1), FEN in/out, `make_move`, incremental Zobrist hash |
 | `src/movegen.rs` | Pseudo-legal move generation, attack detection, perft |
-| `src/eval.rs` | Static evaluation; **all eval tuning numbers live at the top** |
+| `src/nnue.rs` | The evaluation: a neural network (NNUE), updated move by move; the default net is built in (`nets/`) |
 | `src/search.rs` | Iterative deepening, PVS, quiescence, move ordering; **search tuning numbers at the top** |
 | `src/time.rs` | `go` parsing and time allocation; **time tuning numbers at the top** |
 | `src/tt.rs` | Transposition table |
@@ -118,19 +118,14 @@ that:
 - move ordering: hash move, then MVV-LVA captures, queen promotions, two killer
   moves per ply, and finally the history heuristic.
 
-**Evaluation** (tapered between middlegame and endgame by remaining material):
-- material and piece-square tables;
-- bishop pair;
-- passed, doubled and isolated pawns;
-- rooks on open and semi-open files;
-- a mop-up term so it can actually checkmate with KQ/KR vs K.
+**Evaluation:** a small neural network (NNUE, 768 → 2×128 → 1), trained from
+random weights on SoberChess's own self-play games only (`trainer/`). Net v2.0
+is built into the engine; `EvalFile` loads another.
 
 ## Tuning
 
 Each tunable module starts with a `Tuning parameters` block of named constants:
 
-- `eval.rs`: piece values, every piece-square table (laid out as you see the
-  board from White's side), and the pawn, rook and bishop-pair bonuses.
 - `search.rs`: move-ordering priorities and history limits.
 - `time.rs`: how much of the clock to spend per move.
 

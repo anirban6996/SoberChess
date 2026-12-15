@@ -25,8 +25,13 @@
 //! when the network is loaded (see `Simd`), so one binary runs everywhere.
 //! All three give exactly the same numbers: integer arithmetic, same order.
 //!
+//! The default net is built into the engine (`Network::built_in`), the way
+//! most engines ship theirs; `EvalFile` loads another one in its place.
+//!
 //! origin: algorithm — the NNUE idea (Yu Nasu, 2018) and perspective inputs.
 //! The sizes, scales and file format here are our own.
+
+use std::sync::{Arc, OnceLock};
 
 use crate::board::Board;
 use crate::piece::{Color, Piece};
@@ -464,7 +469,22 @@ impl Network {
         let bytes = std::fs::read(path).map_err(|e| format!("can't read {path}: {e}"))?;
         Network::from_bytes(&bytes)
     }
+
+    /// The net built into the engine (`BUILT_IN_NAME`), read once and then
+    /// shared by every search thread.
+    pub fn built_in() -> Arc<Network> {
+        static NET: OnceLock<Arc<Network>> = OnceLock::new();
+        let net = NET.get_or_init(|| {
+            Arc::new(Network::from_bytes(BUILT_IN_BYTES).expect("the built-in net is valid"))
+        });
+        Arc::clone(net)
+    }
 }
+
+/// The default net: net v2.0 (CC0, docs/NNUE-V2.0.md), compiled into the
+/// binary so the engine never runs without one.
+pub const BUILT_IN_NAME: &str = "net v2.0";
+static BUILT_IN_BYTES: &[u8] = include_bytes!("../nets/net-v2.0.nnue");
 
 #[cfg(test)]
 pub mod tests {
@@ -484,6 +504,19 @@ pub mod tests {
         let b1 = (0..hidden).map(|_| next(100)).collect();
         let w2 = (0..2 * hidden).map(|_| next(64)).collect();
         Network::new(hidden, 255, 64, w1, b1, w2, i64::from(next(1000)))
+    }
+
+    #[test]
+    fn built_in_net_loads() {
+        let net = Network::built_in();
+        assert_eq!(net.hidden, 128);
+        assert!(
+            Arc::ptr_eq(&net, &Network::built_in()),
+            "read once, then shared"
+        );
+        // Not the trivial net: the start position is near equal but not zero.
+        let score = net.evaluate_board(&Board::starting_position());
+        assert!(score != 0 && score.abs() < 100, "{score}");
     }
 
     #[test]
