@@ -5,6 +5,7 @@
 //!
 //! ```text
 //!   768 inputs per point of view     one per (piece is ours/theirs, kind, square)
+//!     × K king buckets               the set picked by where that side's king is
 //!     → H hidden values, twice       once from our point of view, once from theirs
 //!     → clipped ReLU                 clamp to [0, 1]
 //!     → 1 output                     centipawns, for the side to move
@@ -14,6 +15,13 @@
 //! weight column per piece on the board. A move changes two or three pieces,
 //! so instead of summing ~32 columns again, the search keeps that sum (the
 //! *accumulator*) and adds or subtracts only the columns that changed.
+//!
+//! King buckets: each side's view uses one of K sets of first-layer weights,
+//! picked by its own king's square (a map in the file), so the same piece can
+//! mean something different next to a castled king and an exposed one. With
+//! mirroring, a king on the e–h files sees the board flipped left to right, so
+//! each zone is learned once for both wings. Only a king move into another
+//! bucket (or across the middle) needs that side summed again from scratch.
 //!
 //! Integers, not floats: the first layer is `i16` scaled by `QA`, and the output
 //! weights `i16` scaled by `QB`. Both scales are chosen when the trained float
@@ -37,10 +45,16 @@ pub const INPUTS: usize = 768;
 
 /// Marks the start of a network file, then the format version: 1 has one
 /// output layer, 2 adds output buckets (a count in the header, then one
-/// output layer per bucket).
+/// output layer per bucket), 3 adds king buckets (a count, the mirror flag
+/// and a 64-square map in the header, then K × 768 first-layer columns).
 const MAGIC: &[u8; 4] = b"SBNN";
 const VERSION_ONE_OUTPUT: u32 = 1;
 const VERSION_BUCKETS: u32 = 2;
+const VERSION_KING_BUCKETS: u32 = 3;
+
+/// Most king buckets a file may have: one per square.
+/// origin: derived — a king can stand on 64 squares.
+const MAX_KING_BUCKETS: usize = 64;
 
 /// Most output buckets a file may have: one per piece count (2..=32).
 /// origin: derived — there are only 31 different piece counts.
@@ -54,7 +68,8 @@ pub struct Network {
     pub qa: i32,
     /// Scale of the output weights.
     pub qb: i32,
-    /// First layer, `INPUTS × hidden`: the column for input `i` starts at `i * hidden`.
+    /// First layer, `king_buckets × INPUTS × hidden`: the column for input
+    /// `i` (see `View::input`) starts at `i * hidden`.
     pub w1: Vec<i16>,
     pub b1: Vec<i16>,
     /// Output buckets: each has its own output layer, picked by how many
@@ -71,6 +86,12 @@ pub struct Network {
     /// Whether the output sum can be kept in 32-bit lanes without overflow
     /// (true for any trained net so far); if not, a slower 64-bit sum is used.
     dot_fits_i32: bool,
+    /// King buckets: `king_map[square]` is the bucket for a king on `square`,
+    /// seen from its own side (as `input` numbers squares). All 0 with one.
+    pub king_buckets: usize,
+    pub king_map: [u8; 64],
+    /// Whether a king on the e–h files sees the board flipped left to right.
+    pub mirror: bool,
 }
 
 /// Which compiled copy of the vector loops to use.
@@ -248,37 +269,77 @@ macro_rules! dispatch {
     };
 }
 
-/// The input for a piece of `owner`'s, of `kind` (0..6), on `square`, seen
-/// from `view`'s side: each side sees the board as if it were White, so the
-/// same knowledge serves both colours.
-pub fn input(view: Color, owner: Color, kind: usize, square: usize) -> usize {
-    let theirs = usize::from(owner != view);
-    let square = match view {
+/// `square` as `view`'s side sees it: each side sees the board as if it were
+/// White, so the same knowledge serves both colours.
+fn oriented(view: Color, square: usize) -> usize {
+    match view {
         Color::White => square,
         Color::Black => square ^ 56, // mirror the ranks
-    };
-    theirs * 384 + kind * 64 + square
+    }
 }
 
-/// The inputs that are on in `board`, from `view`'s side.
-pub fn active_inputs(board: &Board, view: Color) -> impl Iterator<Item = usize> + '_ {
-    board
-        .grid
-        .iter()
-        .enumerate()
-        .filter_map(move |(square, p)| p.map(|p| input(view, p.color, p.kind.index(), square)))
+/// One side's point of view, as far as its king decides it: which set of
+/// first-layer weights it uses and whether the files are flipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    color: Color,
+    /// The first input of the king's bucket: `bucket * INPUTS`.
+    offset: usize,
+    /// 7 to flip the files (a king on the e–h side, with mirroring), else 0.
+    flip: usize,
 }
+
+impl View {
+    /// The input for a piece of `owner`'s, of `kind` (0..6), on `square`.
+    pub fn input(self, owner: Color, kind: usize, square: usize) -> usize {
+        let theirs = usize::from(owner != self.color);
+        self.offset + theirs * 384 + kind * 64 + (oriented(self.color, square) ^ self.flip)
+    }
+}
+
+/// The king's index among the piece kinds (`PieceType::index`).
+const KING: usize = 5;
 
 impl Network {
+    /// `color`'s point of view with its king on `king` (0 if it has none,
+    /// which only test positions do).
+    pub fn view(&self, color: Color, king: Option<usize>) -> View {
+        let king = oriented(color, king.unwrap_or(0));
+        View {
+            color,
+            offset: usize::from(self.king_map[king]) * INPUTS,
+            flip: if self.mirror && king % 8 >= 4 { 7 } else { 0 },
+        }
+    }
+
+    /// The inputs that are on in `board`, from `color`'s side.
+    pub fn active_inputs<'a>(
+        &self,
+        board: &'a Board,
+        color: Color,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let view = self.view(color, board.king_square(color));
+        board
+            .grid
+            .iter()
+            .enumerate()
+            .filter_map(move |(square, p)| p.map(|p| view.input(p.color, p.kind.index(), square)))
+    }
+
     /// Both accumulators for `board`, summed from scratch: White's view in
     /// `acc[..hidden]`, Black's in `acc[hidden..]`.
     pub fn refresh(&self, board: &Board, acc: &mut [i16]) {
         let (white, black) = acc.split_at_mut(self.hidden);
-        for (view, half) in [(Color::White, white), (Color::Black, black)] {
-            half.copy_from_slice(&self.b1);
-            for i in active_inputs(board, view) {
-                dispatch!(self.simd, add(half, self.column(i)));
-            }
+        for (color, half) in [(Color::White, white), (Color::Black, black)] {
+            self.refresh_side(board, color, half);
+        }
+    }
+
+    /// One side's accumulator for `board`, summed from scratch.
+    fn refresh_side(&self, board: &Board, color: Color, half: &mut [i16]) {
+        half.copy_from_slice(&self.b1);
+        for i in self.active_inputs(board, color) {
+            dispatch!(self.simd, add(half, self.column(i)));
         }
     }
 
@@ -286,6 +347,8 @@ impl Network {
     /// whose piece differs between the two boards (2 for most moves, 3 for en
     /// passant, 4 for castling). `parent` is the squares before the move: the
     /// search plays moves on one board, so only a copy of them is left.
+    /// A side whose king moved to another bucket (or across the middle, with
+    /// mirroring) sees every piece differently, so it is summed from scratch.
     /// Pieces are removed before others are added, so no partial sum has more
     /// pieces than a real position.
     pub fn update(
@@ -313,12 +376,30 @@ impl Network {
         }
         let (src_white, src_black) = parent_acc.split_at(self.hidden);
         let (white, black) = child_acc.split_at_mut(self.hidden);
-        for (view, src, dst) in [
+        for (color, src, dst) in [
             (Color::White, src_white, white),
             (Color::Black, src_black, black),
         ] {
+            // Without king buckets or mirroring, every king square gives the
+            // same view: skip looking for the king.
+            let king = if self.king_buckets > 1 || self.mirror {
+                child.king_square(color)
+            } else {
+                None
+            };
+            let view = self.view(color, king);
+            if self.king_buckets > 1 || self.mirror {
+                let king_before = removed[..n_removed]
+                    .iter()
+                    .find(|&&(owner, kind, _)| owner == color && kind == KING)
+                    .map_or(king, |&(_, _, square)| Some(square));
+                if self.view(color, king_before) != view {
+                    self.refresh_side(child, color, dst);
+                    continue;
+                }
+            }
             let column = |&(owner, kind, square): &(Color, usize, usize)| {
-                self.column(input(view, owner, kind, square))
+                self.column(view.input(owner, kind, square))
             };
             let (subs, adds) = (&removed[..n_removed], &added[..n_added]);
             // The first piece off and the first on in one pass over the values,
@@ -386,26 +467,34 @@ impl Network {
         self.evaluate(&acc, board.side, board.occupied().count_ones())
     }
 
-    /// The file format: magic, version, hidden, qa, qb, (version 2 only:
-    /// buckets,) then w1, b1, w2 as little-endian `i16`, then b2 as `i64`,
-    /// one per bucket. A single-output net is written as version 1, so
-    /// older engines still load it.
+    /// The file format: magic, version, hidden, qa, qb, (version 2 and 3:
+    /// buckets,) (version 3 only: king buckets, mirror as a `u32`, the king
+    /// map as 64 bytes,) then w1, b1, w2 as little-endian `i16`, then b2 as
+    /// `i64`, one per bucket. Each net is written in the oldest version that
+    /// holds it, so older engines still load what they can run.
     /// (Files are written by trainer/train.py; this is for the tests.)
     #[cfg(test)]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        let version = if self.buckets == 1 {
-            VERSION_ONE_OUTPUT
-        } else {
+        let version = if self.king_buckets > 1 || self.mirror {
+            VERSION_KING_BUCKETS
+        } else if self.buckets > 1 {
             VERSION_BUCKETS
+        } else {
+            VERSION_ONE_OUTPUT
         };
         out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&(self.hidden as u32).to_le_bytes());
         out.extend_from_slice(&self.qa.to_le_bytes());
         out.extend_from_slice(&self.qb.to_le_bytes());
-        if version == VERSION_BUCKETS {
+        if version >= VERSION_BUCKETS {
             out.extend_from_slice(&(self.buckets as u32).to_le_bytes());
+        }
+        if version == VERSION_KING_BUCKETS {
+            out.extend_from_slice(&(self.king_buckets as u32).to_le_bytes());
+            out.extend_from_slice(&u32::from(self.mirror).to_le_bytes());
+            out.extend_from_slice(&self.king_map);
         }
         for v in self.w1.iter().chain(&self.b1).chain(&self.w2) {
             out.extend_from_slice(&v.to_le_bytes());
@@ -428,19 +517,37 @@ impl Network {
         }
         let u32_at = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
         let version = u32_at(take(4)?);
-        if version != VERSION_ONE_OUTPUT && version != VERSION_BUCKETS {
+        if !(VERSION_ONE_OUTPUT..=VERSION_KING_BUCKETS).contains(&version) {
             return Err(format!(
-                "network file version {version}, expected {VERSION_ONE_OUTPUT} or {VERSION_BUCKETS}"
+                "network file version {version}, expected {VERSION_ONE_OUTPUT} to {VERSION_KING_BUCKETS}"
             ));
         }
         let hidden = u32_at(take(4)?) as usize;
         let qa = u32_at(take(4)?) as i32;
         let qb = u32_at(take(4)?) as i32;
-        let buckets = if version == VERSION_BUCKETS {
+        let buckets = if version >= VERSION_BUCKETS {
             u32_at(take(4)?) as usize
         } else {
             1
         };
+        let (king_buckets, mirror, king_map) = if version == VERSION_KING_BUCKETS {
+            let king_buckets = u32_at(take(4)?) as usize;
+            let mirror = match u32_at(take(4)?) {
+                0 => false,
+                1 => true,
+                _ => return Err("network file has a bad mirror flag".into()),
+            };
+            let king_map: [u8; 64] = take(64)?.try_into().unwrap();
+            (king_buckets, mirror, king_map)
+        } else {
+            (1, false, [0; 64])
+        };
+        if king_buckets == 0
+            || king_buckets > MAX_KING_BUCKETS
+            || king_map.iter().any(|&b| usize::from(b) >= king_buckets)
+        {
+            return Err("network file has a bad king bucket map".into());
+        }
         if hidden == 0
             || hidden > 4096
             || qa <= 0
@@ -459,7 +566,7 @@ impl Network {
                 .map(|&c| i16::from_le_bytes(c))
                 .collect())
         };
-        let w1 = i16s(INPUTS * hidden)?;
+        let w1 = i16s(king_buckets * INPUTS * hidden)?;
         let b1 = i16s(hidden)?;
         let w2 = i16s(buckets * 2 * hidden)?;
         let b2 = (0..buckets)
@@ -468,7 +575,21 @@ impl Network {
         if take(1).is_ok() {
             return Err("network file is too long".into());
         }
-        Ok(Network::new(hidden, buckets, qa, qb, w1, b1, w2, b2))
+        let mut net = Network::new(hidden, buckets, qa, qb, w1, b1, w2, b2);
+        net.set_king_buckets(king_buckets, mirror, king_map);
+        Ok(net)
+    }
+
+    /// Gives a network king buckets: `w1` must already hold
+    /// `king_buckets × INPUTS` columns.
+    pub fn set_king_buckets(&mut self, king_buckets: usize, mirror: bool, king_map: [u8; 64]) {
+        assert_eq!(
+            self.w1.len(),
+            king_buckets * INPUTS * self.hidden,
+            "columns per king bucket"
+        );
+        assert!(king_map.iter().all(|&b| usize::from(b) < king_buckets));
+        (self.king_buckets, self.mirror, self.king_map) = (king_buckets, mirror, king_map);
     }
 
     /// A network from its parts, set up for this CPU.
@@ -484,6 +605,11 @@ impl Network {
         b2: Vec<i64>,
     ) -> Network {
         assert_eq!(w2.len(), buckets * 2 * hidden, "output weights per bucket");
+        assert_eq!(
+            w1.len() % (INPUTS * hidden),
+            0,
+            "whole king buckets of columns"
+        );
         assert_eq!(b2.len(), buckets, "one output bias per bucket");
         // The largest a 32-bit lane can get: each lane adds up to
         // hidden / LANES products, each at most qa × the largest |output weight|.
@@ -493,6 +619,8 @@ impl Network {
             .max()
             .unwrap_or(0);
         let per_lane = hidden.div_ceil(LANES) as i64;
+        // Bucket 0 for every king until `set_king_buckets` says otherwise.
+        let w1_buckets = w1.len() / (INPUTS * hidden);
         let dot_fits_i32 = per_lane * i64::from(qa) * largest_weight <= i64::from(i32::MAX);
         Network {
             hidden,
@@ -503,6 +631,9 @@ impl Network {
             buckets,
             w2,
             b2,
+            king_buckets: w1_buckets,
+            king_map: [0; 64],
+            mirror: false,
             simd: Simd::detect(),
             dot_fits_i32,
         }
@@ -543,6 +674,148 @@ pub mod tests {
         let w2 = (0..buckets * 2 * hidden).map(|_| next(64)).collect();
         let b2 = (0..buckets).map(|_| i64::from(next(1000))).collect();
         Network::new(hidden, buckets, 255, 64, w1, b1, w2, b2)
+    }
+
+    /// A map with `king_buckets` zones that is the same on both wings, so a
+    /// mirrored net can be checked against flipped positions.
+    pub fn symmetric_king_map(king_buckets: usize) -> [u8; 64] {
+        std::array::from_fn(|square| {
+            let (rank, file) = (square / 8, (square % 8).min(7 - square % 8));
+            ((rank * 4 + file) % king_buckets) as u8
+        })
+    }
+
+    /// A random network with king buckets (and 8 output buckets).
+    pub fn random_king_network(
+        hidden: usize,
+        king_buckets: usize,
+        mirror: bool,
+        seed: u64,
+    ) -> Network {
+        let one = random_bucketed_network(hidden, 8, seed);
+        let mut state = seed ^ 0xABCD;
+        let w1 = (0..king_buckets * INPUTS * hidden)
+            .map(|_| {
+                let value;
+                (state, value) = split_mix(state);
+                (value % 81) as i16 - 40
+            })
+            .collect();
+        let mut net = Network::new(hidden, 8, one.qa, one.qb, w1, one.b1, one.w2, one.b2);
+        net.set_king_buckets(king_buckets, mirror, symmetric_king_map(king_buckets));
+        net
+    }
+
+    #[test]
+    fn king_bucket_file_round_trips_and_older_versions_stay() {
+        let net = random_king_network(8, 4, true, 1);
+        let bytes = net.to_bytes();
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 3);
+        assert_eq!(Network::from_bytes(&bytes).unwrap(), net);
+        assert!(Network::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        // A map entry past the last bucket is refused.
+        let mut bad = bytes.clone();
+        bad[32] = 4; // header: 4 magic + 6 × 4, then the map
+        assert!(Network::from_bytes(&bad).is_err());
+        let output_buckets = random_bucketed_network(8, 8, 1).to_bytes();
+        assert_eq!(
+            u32::from_le_bytes(output_buckets[4..8].try_into().unwrap()),
+            2
+        );
+    }
+
+    /// The king's square picks the weights: one bucket's columns only matter
+    /// while that side's king is in it.
+    #[test]
+    fn the_king_square_picks_the_weights() {
+        let net = random_king_network(16, 4, false, 3);
+        let a = Board::from_fen("4k3/8/8/8/8/8/3P4/4K3 w - - 0 1").unwrap();
+        let b = Board::from_fen("4k3/8/8/8/8/8/3P4/K7 w - - 0 1").unwrap();
+        let (ka, kb) = (
+            net.view(Color::White, a.king_square(Color::White)),
+            net.view(Color::White, b.king_square(Color::White)),
+        );
+        assert_ne!(ka, kb, "e1 and a1 are in different buckets in this map");
+        let mut changed = net.clone();
+        let bucket = ka.offset / INPUTS;
+        changed.w1[bucket * INPUTS * 16..][..INPUTS * 16]
+            .iter_mut()
+            .for_each(|w| *w = -*w);
+        // White's sum (the first half) uses the changed columns only with its
+        // king on e1. (Black's king on e8 is e1 from its side: it changes too.)
+        let white_sum = |net: &Network, board: &Board| {
+            let mut acc = vec![0; 32];
+            net.refresh(board, &mut acc);
+            acc[..16].to_vec()
+        };
+        assert_ne!(white_sum(&changed, &a), white_sum(&net, &a));
+        assert_eq!(white_sum(&changed, &b), white_sum(&net, &b));
+    }
+
+    /// Through random games (king moves, castling, captures, en passant,
+    /// promotions), quick updates give the same sums as summing from scratch,
+    /// with and without mirroring, on every instruction set.
+    #[test]
+    fn king_bucket_updates_match_a_refresh() {
+        for (king_buckets, mirror) in [(1, true), (4, false), (8, true)] {
+            for simd in Simd::available() {
+                let mut net = random_king_network(16, king_buckets, mirror, 9);
+                net.simd = simd;
+                let mut seed = 13;
+                let mut refreshes = 0;
+                for _game in 0..20 {
+                    let mut board = Board::starting_position();
+                    let mut acc = vec![0; 32];
+                    net.refresh(&board, &mut acc);
+                    for _ply in 0..150 {
+                        let moves = legal_moves(&board);
+                        if moves.is_empty() {
+                            break;
+                        }
+                        let pick;
+                        (seed, pick) = split_mix(seed);
+                        let mut child = board.clone();
+                        child.make_move(moves[pick as usize % moves.len()]);
+                        let mut child_acc = vec![0; 32];
+                        net.update(&board.grid, &acc, &child, &mut child_acc);
+                        let mut fresh = vec![0; 32];
+                        net.refresh(&child, &mut fresh);
+                        assert_eq!(child_acc, fresh, "{simd:?}, after {}", child.to_fen());
+                        let side = board.side;
+                        refreshes += usize::from(
+                            net.view(side, board.king_square(side))
+                                != net.view(side, child.king_square(side)),
+                        );
+                        (board, acc) = (child, child_acc);
+                    }
+                }
+                assert!(refreshes > 0, "the games moved kings across buckets");
+            }
+        }
+    }
+
+    /// With mirroring, a position and its left-right mirror image score the
+    /// same (no castling rights: those don't mirror).
+    #[test]
+    fn mirrored_positions_evaluate_the_same() {
+        let net = random_king_network(16, 8, true, 5);
+        let flip = |fen: &str| {
+            let (board, rest) = fen.split_once(' ').unwrap();
+            let ranks: Vec<String> = board
+                .split('/')
+                .map(|r| r.chars().rev().collect())
+                .collect();
+            format!("{} {rest}", ranks.join("/"))
+        };
+        for fen in [
+            "r1bq1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2QK2R w - - 0 9",
+            "8/5k2/8/3p4/8/2N5/1K6/8 b - - 0 1",
+            "2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1",
+        ] {
+            let a = Board::from_fen(fen).unwrap();
+            let b = Board::from_fen(&flip(fen)).unwrap();
+            assert_eq!(net.evaluate_board(&a), net.evaluate_board(&b), "{fen}");
+        }
     }
 
     #[test]
