@@ -1,7 +1,7 @@
 """Train a SoberChess NNUE on more data than fits in memory.
 
     python3 train_big.py shards/ --out sober.nnue [--hidden 512] [--buckets 8]
-                    [--passes 10] [--checkpoint run.pt] ...
+                    [--king-buckets 8] [--passes 10] [--checkpoint run.pt] ...
 
 Same network, starting weights, target, loss and net file as train.py; what's
 new is how it gets its data. It reads pack_data.py's shards one at a time, in a
@@ -17,13 +17,13 @@ import numpy as np
 import torch
 
 from pack_data import RECORD
-from train import PAD, Net, bucket_of, fit_scale, integer_eval, quantise, to_bytes, to_fen
+from train import PAD, KingLayout, Net, fit_scale, integer_eval, quantise, to_bytes, to_fen
 
 
 class Positions:
     """Packed records on the GPU, turned into network inputs a batch at a time."""
 
-    def __init__(self, records, scale, result_weight, buckets, device):
+    def __init__(self, records, scale, result_weight, buckets, layout, device):
         g = lambda x: torch.from_numpy(np.ascontiguousarray(x)).to(device)
         self.occupied = g(records['occupied'].view('<i8'))
         self.pieces = g(records['pieces'])
@@ -31,6 +31,8 @@ class Positions:
         self.score = g(records['score'])
         self.result = g(records['result'])
         self.scale, self.result_weight, self.buckets, self.device = scale, result_weight, buckets, device
+        self.pad = layout.pad
+        self.table = torch.from_numpy(layout.table).to(device)
 
     def __len__(self):
         return len(self.stm)
@@ -50,7 +52,14 @@ class Positions:
         # As train.py's load: the engine numbers squares a8 = 0, the data a1 = 0.
         white = colour * 384 + kind * 64 + (square ^ 56)
         black = (1 - colour) * 384 + kind * 64 + square
-        ours = torch.full((len(idx), 32), PAD, device=self.device)
+        # Each side's king, in the engine's numbering from that side's view
+        # (White: a8 = 0; Black: ranks mirrored, which is the data's own a1 = 0).
+        kings = torch.zeros((len(idx), 2), dtype=torch.long, device=self.device)
+        is_king = kind == 5
+        kings[row[is_king], colour[is_king]] = square[is_king]
+        white = self.table[kings[row, 0] ^ 56, white]
+        black = self.table[kings[row, 1], black]
+        ours = torch.full((len(idx), 32), self.pad, device=self.device)
         theirs = ours.clone()
         ours[row, slot] = torch.where(black_to_move[row], black, white)
         theirs[row, slot] = torch.where(black_to_move[row], white, black)
@@ -82,7 +91,7 @@ def write_net(net, scale, positions, out, notes):
     int_cp = integer_eval(q, ours.cpu().numpy(), theirs.cpu().numpy(), bucket.cpu().numpy())
     rounding = float(np.abs(float_cp - int_cp).mean())
     row, slot, square, code, _ = positions.codes(idx[:200])
-    pieces = torch.full((min(200, len(idx)), 32), PAD, device=positions.device)
+    pieces = torch.full((min(200, len(idx)), 32), PAD, device=positions.device)  # records' empty code
     pieces[row, slot] = code * 64 + square
     with open(out, 'wb') as f:
         f.write(to_bytes(q))
@@ -102,6 +111,7 @@ def main():
     p.add_argument('--checkpoint', default='run.pt')
     p.add_argument('--hidden', type=int, default=512)
     p.add_argument('--buckets', type=int, default=8)
+    p.add_argument('--king-buckets', type=int, default=8)  # origin: setting — see train.py's KingLayout
     p.add_argument('--passes', type=int, default=10)       # origin: guess, to be measured
     p.add_argument('--batch', type=int, default=16384)
     p.add_argument('--lr', type=float, default=0.001)
@@ -121,9 +131,10 @@ def main():
     print(f'device: {device}, {sum(counts)} training positions in {len(files)} shards', flush=True)
 
     # Everything that must not change when a run is resumed.
-    fixed = {k: getattr(args, k) for k in ('hidden', 'buckets', 'passes', 'batch', 'lr', 'lr_final', 'result_weight',
+    fixed = {k: getattr(args, k) for k in ('hidden', 'buckets', 'king_buckets', 'passes', 'batch', 'lr', 'lr_final', 'result_weight',
                                            'seed', 'save_every', 'validation_positions')} | {'counts': counts}
-    net = Net(args.hidden, args.seed, args.buckets).to(device)
+    layout = KingLayout(args.king_buckets)
+    net = Net(args.hidden, args.seed, args.buckets, layout).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(0.9, 0.999), eps=1e-8)
     state = {'done': 0, 'step': 0, 'best': float('inf'), 'best_net': None, 'log': [], 'sum': 0.0, 'seen': 0}
     if os.path.exists(args.checkpoint):
@@ -138,7 +149,7 @@ def main():
         scale = fit_scale(sample['score'].astype(np.float64), sample['result'].astype(np.float64) / 2)
     print(f'scale {scale:.1f} (fitted to our search scores)', flush=True)
 
-    load = lambda r: Positions(r, scale, args.result_weight, args.buckets, device)
+    load = lambda r: Positions(r, scale, args.result_weight, args.buckets, layout, device)
     each = -(-args.validation_positions // len(held))
     validation = load(np.concatenate([np.fromfile(f, RECORD, each) for f in held]))
     steps = args.passes * sum(-(-c // args.batch) for c in counts)
