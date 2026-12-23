@@ -21,9 +21,14 @@ const DEFAULT_MOVES_TO_GO: u64 = 30;
 /// Share of the increment spent on each move, as a fraction (numerator/denominator).
 /// origin: guess.
 const INCREMENT_SHARE: (u64, u64) = (3, 4);
-/// The hard limit (abort mid-search) is this many times the soft limit.
-/// origin: guess. Too generous, see TODO.md.
-const HARD_LIMIT_MULTIPLIER: u64 = 3;
+/// The hard limit (abort mid-search) is this many times the basic plan.
+/// At 3, 6.4% of moves in 5,599 SPRT games (v2.1 match, 8+0.08 and 40+0.4)
+/// ran all the way to it, on depths that then didn't finish. Replaying the
+/// time rules over the depths measured on 2,000 positions from our games
+/// (docs/TIME-V3.md), 2 finishes deeper searches than 3 in the same total time,
+/// and it caps any one move at 2 plans instead of 3.
+/// origin: measured — that replay; the SPRT decides.
+const HARD_LIMIT_MULTIPLIER: u64 = 2;
 /// How much larger the target for the next-iteration rule is than the basic
 /// plan. The rule stops early whenever the next iteration wouldn't finish in
 /// time, so on average it uses well under its target: in 1,257 games at 8+0.08
@@ -242,7 +247,7 @@ mod tests {
         let (soft, hard) = (budget.soft.unwrap(), budget.hard.unwrap());
         // Basic plan: (60,000 - 30) / 30 = 1,999 ms; scaled by 8/5.
         assert_eq!(soft.as_millis(), 1_999 * 8 / 5);
-        assert_eq!(hard.as_millis(), 1_999 * 3);
+        assert_eq!(hard.as_millis(), 1_999 * 2);
         assert!(soft <= hard);
     }
 
